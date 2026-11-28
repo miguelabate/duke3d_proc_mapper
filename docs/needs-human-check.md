@@ -15,15 +15,15 @@ That writes a version 7 map with one square sector, no sprites, and player 1's s
 ## Load in EDuke32
 
 Binary: `vendor-ref/eduke32/eduke32`.
-GRP (may not be present yet): `/home/miguel/games/duke3d/DUKE3D.GRP`.
+GRP: `/home/miguel/games/duke3d/DUKE3D.GRP` (folder passed with `-j`).
 
 ```sh
 /home/miguel/code/duke3d_proc_mapper/vendor-ref/eduke32/eduke32 \
-  -g /home/miguel/games/duke3d/DUKE3D.GRP \
+  -j /home/miguel/games/duke3d \
   -map /home/miguel/code/duke3d_proc_mapper/out/room.map
 ```
 
-`-g` and `-map` are the flags in `source/duke3d/src/cmdline.cpp`. If the GRP is missing, the game will not start; that is an environment gap, not a map-format failure.
+`-j` adds the GRP's folder to EDuke32's search list so it finds `DUKE3D.GRP` as the base game; `-map` loads our file. Do not use `-g` for the base GRP: it only adds extra game data, and on its own EDuke32 reports "Found no recognized game data!" (seen on the NAS, 2026-11-28). Flags are in `source/duke3d/src/cmdline.cpp`. If the GRP is missing, the game will not start; that is an environment gap, not a map-format failure. The game needs a real display: with SDL's dummy video driver it stalls during the game-data search, so this check cannot run headless.
 
 Checklist:
 
@@ -40,7 +40,7 @@ Binary: `vendor-ref/eduke32/mapster32`. A bare `.map` argument is the board (`so
 
 ```sh
 /home/miguel/code/duke3d_proc_mapper/vendor-ref/eduke32/mapster32 \
-  -g /home/miguel/games/duke3d/DUKE3D.GRP \
+  -j /home/miguel/games/duke3d \
   /home/miguel/code/duke3d_proc_mapper/out/room.map
 ```
 
