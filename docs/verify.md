@@ -1,0 +1,199 @@
+# Verification log
+
+Sources consulted for milestone 1. Nothing in this list was taken from memory.
+Paths are relative to `vendor-ref/eduke32/` unless noted.
+
+Local check, 2026-11-27: a throwaway C program included
+`source/build/include/buildtypes.h` with `UNTRACKED_STRUCTS__` defined (so
+`StructTracker` is the raw type) and printed `sizeof` / `offsetof`. Sizes were
+40 / 32 / 44. Offsets matched the tables below. That program is not part of
+the build.
+
+## Map version, header, endianness, limits
+
+| What | Source | Conclusion |
+|---|---|---|
+| Version word is a little-endian `i32`, and 7 is a supported binary version | `source/build/src/engine.cpp` `engineLoadBoard` (around line 11131) and `saveboard` (around line 11714) | Write `7` as four little-endian bytes. Reject any other version on read and write. |
+| Header after the version: start x, y, z (`i32`), angle (`i16`), start sector (`i16`) | `enginePrepareLoadBoard` (around line 10845) and `saveboard` (around line 11716). Same order in `source/build/doc/buildinf.txt` "MAP FORMAT" | 20-byte header. Angle is not masked on read, so a round-trip stays byte-identical. The engine masks with 2047 on load (`*daang = B_LITTLE16(*daang) & 2047`). Generated maps store a canonical angle. |
+| Counts are little-endian `u16` / `int16`, then the arrays | `engineLoadBoard` around lines 11192, 11232, 11269; `saveboard` around lines 11722, 11769, 11812 | Order is sectors, walls, sprites. A count of 0 writes no elements. |
+| Sector / wall / sprite sizes | `buildtypes.h` comments "40 bytes", "32 bytes", "44 bytes"; confirmed with `sizeof` | 40, 32, 44. Tests assert the serialized lengths. |
+| Classic limits | `source/build/include/build.h` `MAXSECTORSV7` 1024, `MAXWALLSV7` 8192, `MAXSPRITESV7` 4096. Loader rejects `(unsigned)count >= MAX + 1` (`MYMAXSECTORS` and the checks around lines 11194, 11234, 11271) | Fail when a count exceeds 1024 / 8192 / 4096. The maximum itself is legal. |
+| Trailing bytes | `engineLoadBoard` around line 11277 warns and ignores bytes after the sprite array. The next save drops them | Reader ignores a trailing suffix. Writer does not emit one. |
+| Little-endian | `B_LITTLE32` / `B_LITTLE16` on every multi-byte field in the load and save loops | Manual `to_le_bytes` / `from_le_bytes`. 8-bit fields are raw. |
+
+## Sector field offsets (`usectortypev7`)
+
+From `offsetof` against `buildtypes.h`.
+
+| Offset | Field | Type |
+|---|---|---|
+| 0 | wallptr | i16 |
+| 2 | wallnum | i16 |
+| 4 | ceilingz | i32 |
+| 8 | floorz | i32 |
+| 12 | ceilingstat | u16 |
+| 14 | floorstat | u16 |
+| 16 | ceilingpicnum | i16 |
+| 18 | ceilingheinum | i16 |
+| 20 | ceilingshade | i8 |
+| 21 | ceilingpal | u8 |
+| 22 | ceilingxpanning | u8 |
+| 23 | ceilingypanning | u8 |
+| 24 | floorpicnum | i16 |
+| 26 | floorheinum | i16 |
+| 28 | floorshade | i8 |
+| 29 | floorpal | u8 |
+| 30 | floorxpanning | u8 |
+| 31 | floorypanning | u8 |
+| 32 | visibility | u8 |
+| 33 | fogpal | u8 (Ken's notes call this `filler`; EDuke32 names it `fogpal`) |
+| 34 | lotag | i16 |
+| 36 | hitag | i16 |
+| 38 | extra | i16 |
+
+`ceilingstat` / `floorstat` bit meanings are the comment above `sectortypev7` in `buildtypes.h`. The room leaves both at 0 (not parallax, not sloped, not flipped).
+
+## Wall field offsets (`uwalltypev7`)
+
+| Offset | Field | Type |
+|---|---|---|
+| 0 | x | i32 |
+| 4 | y | i32 |
+| 8 | point2 | i16 |
+| 10 | nextwall | i16 |
+| 12 | nextsector | i16 |
+| 14 | cstat | u16 |
+| 16 | picnum | i16 |
+| 18 | overpicnum | i16 |
+| 20 | shade | i8 |
+| 21 | pal | u8 |
+| 22 | xrepeat | u8 |
+| 23 | yrepeat | u8 |
+| 24 | xpanning | u8 |
+| 25 | ypanning | u8 |
+| 26 | lotag | i16 |
+| 28 | hitag | i16 |
+| 30 | extra | i16 |
+
+`cstat` bits: `buildtypes.h` enum, `CSTAT_WALL_BLOCK` = 1, `CSTAT_WALL_BLOCK_HITSCAN` = 1 << 6. The room sets both so the player and hitscan stop at the walls.
+
+`nextwall` / `nextsector` of -1 means no neighbor. `buildinf.txt`: "Index to wall on other side of wall (-1 if there is no sector)". Mapster32's corruption check (`source/duke3d/src/m32common.cpp`) flags a wall that sets one and not the other (`(ns^nw)<0`).
+
+## Sprite field offsets (`uspritetypev7`)
+
+| Offset | Field | Type |
+|---|---|---|
+| 0 | x | i32 |
+| 4 | y | i32 |
+| 8 | z | i32 |
+| 12 | cstat | u16 |
+| 14 | picnum | i16 |
+| 16 | shade | i8 |
+| 17 | pal | u8 |
+| 18 | clipdist | u8 |
+| 19 | blend | u8 (Ken's notes call this `filler`) |
+| 20 | xrepeat | u8 |
+| 21 | yrepeat | u8 |
+| 22 | xoffset | i8 |
+| 23 | yoffset | i8 |
+| 24 | sectnum | i16 |
+| 26 | statnum | i16 |
+| 28 | ang | i16 |
+| 30 | owner | i16 |
+| 32 | xvel | i16 |
+| 34 | yvel | i16 |
+| 36 | zvel | i16 |
+| 38 | lotag | i16 |
+| 40 | hitag | i16 |
+| 42 | extra | i16 |
+
+The milestone 1 room has zero sprites. The reader and writer still round-trip this struct so a later fixture map can.
+
+`MAXTILES` is 30720 (`build.h`). `check_sprite` removes a sprite whose picnum is outside `0..MAXTILES`. The validator applies the same range to sector and wall picnums.
+
+`MAXSTATUS` is 1024 (`build.h`). Not used yet: the room has no sprites.
+
+## Z scale
+
+| Source | What it says |
+|---|---|
+| `buildinf.txt` | "Z coordinates are all shifted up 4" |
+| SPEC.md section 3 | "z is stored scaled (z = world height x 16)" |
+| `source/build/src/build.cpp` around line 7446 | A new sector is `ceilingz = -(32<<8)`, `floorz = (32<<8)` |
+| `build.cpp` around line 10735 | Status bar "Pixel height" is `(floorz-ceilingz)>>8` |
+| `source/duke3d/src/player.h` | `PHEIGHT (38<<8)` |
+| `source/duke3d/src/premap.cpp` `P_ResetOffsets` | `floorzoffset = 40 << 8`, `spritezoffset = 38 << 8` |
+| `source/duke3d/src/player.cpp` around line 5409 | `pos.z < floorZ - floorzoffset` is falling |
+
+The code that loads the map and moves the player uses `<< 8` (256 stored units per editor pixel), not `<< 4`. The room uses `<< 8`. The conflict is recorded in `docs/decisions.md`.
+
+One tile of x/y is 1024 units. `buildinf.txt` ("1024=largest grid size") and the editor grid print `2048>>grid` (`build.cpp`, grid 1 is 1024).
+
+Editor grid extent defaults and the hard cap: `editorgridextent` default 131072, clamped to at least 65536, `BXY_MAX` 524288 (`build.h`, `source/build/src/config.cpp`). The room sits at ±4096, inside all of those.
+
+## Winding
+
+| Source | Conclusion |
+|---|---|
+| `source/build/include/editor.h` | `CLOCKDIR_CW = 0` is the outer loop, `CLOCKDIR_CCW = 1` is the inner loop |
+| `source/build/src/build.cpp` `clockdir` (around line 9051) | Direction is taken from the leftmost point's turn. `tempint < 0` is clockwise |
+| `source/duke3d/src/m32common.cpp` `determine_outer_loop` | A sector must contain exactly one clockwise loop |
+| SPEC.md section 4 | Clockwise in Build screen coordinates (+X right, +Y down). Test with a signed-area check |
+
+`geometry::clockdir` follows Mapster32. `signed_area` is the shoelace cross-check; on a convex rectangle it agrees (positive area means clockwise when +Y is down).
+
+`inside()` (`engine.cpp` around line 12442) returns 1 for a point exactly on a wall point. `point_in_polygon` treats the boundary as inside.
+
+## Player start
+
+| Source | Conclusion |
+|---|---|
+| `source/duke3d/src/premap.cpp` around line 1980 | `engineLoadBoard` writes the header into `g_player[0].ps->pos`, the angle, and `cursectnum` |
+| Same file, around line 1999 | A start sector outside `0..numsectors` is "bad player start point" and the level is refused |
+| Same file, `G_ResetAllPlayers` around line 1605 | If `cursectnum >= 0`, the game inserts an `APLAYER` sprite at the header position (`STAT_PLAYER` is 10, `actors.h`) |
+| `source/duke3d/src/names.h` line 407 | `#define APLAYER 1405` — not placed in the file. Multiplayer starts are a v1 non-goal |
+
+The room's start z is `floorz - (40<<8)`, Duke's standing camera. With the editor's default floor at `+(32<<8)`, that is `-8` pixels (`-2048` stored). Ceiling is `-(32<<8)`, so the camera is 24 pixels below the ceiling. Duke's crush check uses `ceilingz + (18<<8)` (`player.cpp` around line 4939), which is 18 pixels of clearance. 24 is above that.
+
+## Editor defaults used by the room
+
+| Value | Source |
+|---|---|
+| New sector ceiling/floor `±(32<<8)` | `build.cpp` around line 7446 |
+| New sector `extra = -1`, other fields memset 0 | same block, `Bmemset` then `extra = -1` |
+| New wall `yrepeat = 8`, `extra = -1`, other fields 0 including `overpicnum` | `build.cpp` `copy_some_wall_members`, `nullwall` memset then `yrepeat = 8`, `extra = -1` |
+| `xrepeat = clamp(mulscale10(length, yrepeat), 1, 255)` | `build.cpp` `fixrepeats`. `mulscale10` is `(a*b)>>10` |
+| Visibility 0 means do not scale `globvis` | `engine.cpp` around line 2817: the scale runs only when `visibility != 0` |
+| lotag and hitag 0 | No sector effect. Not a guessed lotag; the room uses no effect |
+
+`overpicnum` 0 is the editor's zero-initialized masked-wall texture. The room's walls are not masked (`cstat` bit 4 clear), so the engine does not display it. It is not a stand-in for a texture still to be chosen. The displayed surfaces use `BRICK`.
+
+## Fixture tile numbers
+
+Only `names.h` names. Line numbers are from
+`vendor-ref/eduke32/source/duke3d/src/names.h`.
+
+| Name | picnum | Line | Used for | Why this one |
+|---|---|---|---|---|
+| `BRICK` | 626 | 207 (`#define BRICK 626`) | wall, floor, and ceiling | Named texture. A search of `source/duke3d/src/*.cpp` found no floor-damage or breakable-wall handler for it. |
+
+Rejected as floor textures, from the same `names.h` and from `player.cpp` `P_CheckFloorDamage` / `premap.cpp` (pistol is taken away on these floors):
+
+| Name | picnum | Line | Why not |
+|---|---|---|---|
+| `FLOORSLIME` | 200 | 115 | Damaging floor (`FLOORSLIME__` in `P_CheckFloorDamage`) |
+| `FLOORPLASMA` | 1082 | 323 | Damaging floor |
+| `HURTRAIL` | 859 | 250 | Damaging floor |
+
+`W_TECHWALL1` (293, line 134) and `W_TECHWALL2` (297, line 135) are named wall tiles, but `sector.cpp` breaks them when shot and `premap.cpp` adds them to the animated-wall list. They were not used.
+
+Appearance of tile 626 is not verified. That is a human check (`docs/needs-human-check.md`).
+
+## Commands confirmed for the playtest
+
+| Flag | Source |
+|---|---|
+| `eduke32 -g [file.grp]` | `source/duke3d/src/cmdline.cpp` `G_ShowParameterHelp` and the `-g` / `-grp` handler around line 238 |
+| `eduke32 -map [file.map]` | same file, help text and the `-map` handler around line 411 |
+| `mapster32 -g [file.grp]` | `source/duke3d/src/astub.cpp` `G_ShowParameterHelp` around line 7972 |
+| `mapster32 <file.map>` | `astub.cpp` around line 8345: a bare `.map` argument calls `B_SetBoardFileName` |
