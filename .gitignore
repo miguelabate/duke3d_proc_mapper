@@ -1,0 +1,43 @@
+# Build output
+/target/
+
+# rustfmt backups
+**/*.rs.bk
+
+# Debugger / MSVC
+*.pdb
+
+# Secrets and local env (never commit)
+.env
+.env.*
+!.env.example
+
+# OS junk
+.DS_Store
+Thumbs.db
+
+# Editor / IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*.iml
+.vs/
+*.user
+*.suo
+
+# Local EDuke32/Build reference (not part of the build)
+/vendor-ref/
+
+# Generator output
+/out/
+
+# Local fixtures (official maps and other git-ignored test data)
+/local-fixtures/
+/fixtures/local/
+
+# Game assets (never commit)
+*.grp
+*.GRP
+*.art
+*.ART
