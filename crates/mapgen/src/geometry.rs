@@ -202,6 +202,15 @@ mod tests {
     }
 
     #[test]
+    fn a_split_rectangle_stays_clockwise() {
+        // Extra vertices on one side are colinear. The loop is still the outer
+        // rectangle, which is what a doorway split produces.
+        let split = vec![p(0, 0), p(10, 0), p(10, 3), p(10, 7), p(10, 10), p(0, 10)];
+        assert_eq!(clockdir(&split), Some(ClockDir::Cw));
+        assert!(signed_area(&split) > 0);
+    }
+
+    #[test]
     fn short_loops_have_no_direction() {
         assert_eq!(clockdir(&[p(0, 0), p(1, 0)]), None);
         assert!(!point_in_polygon(
