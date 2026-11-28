@@ -9,15 +9,15 @@ A Rust library plus CLI that writes valid `.map` files. Each map is a random, fu
 
 1. **Output format: Build map version 7** (classic Duke3D format). Do not use v8/v9. Best compatibility with Mapster32, EDuke32 and other ports.
 2. **Own the binary writer.** Write the `.map` file directly. Never shell out to Mapster32.
-3. **Architecture:** a Cargo workspace with a `mapgen` library crate (pure logic, I/O only in the writer) and a thin `cli` binary. Pipeline: params -> abstract layout -> geometry (sectors/walls) -> decoration/population -> validation -> serialize.
-4. **Determinism:** `rand_chacha::ChaCha8Rng` seeded from `--seed`. Same seed + params + catalogs = byte-identical map. Print the seed when none is given.
+3. **Architecture:** a Cargo workspace with a `mapgen` library crate (pure logic, except I/O in the `mapfile` reader/writer module) and a thin `cli` binary. Catalog and config file I/O live in the CLI; the library parses data it is given. Pipeline: params -> abstract layout -> geometry (sectors/walls) -> decoration/population -> validation -> serialize.
+4. **Determinism:** `rand_chacha::ChaCha8Rng` seeded from `--seed`. `--seed` is optional: if omitted, OS entropy may be used only to pick the seed, which is then printed and used for all generation. No other nondeterminism. Same seed + params + catalogs = byte-identical map.
 5. **Layout algorithm:** grid- or BSP-based room placement, then corridors.
    - Build a spanning tree first so every room is reachable.
    - Then add extra loops (`--loops`), optional dead-ends and secret rooms.
    - Rooms are mostly rectangles. Optional variants later: L-shaped, octagonal, pillared.
 6. **Rogue feel:** rooms and corridors on a coarse grid, clear start room and exit room, room types (empty, treasure/items, monster den, key room, trap, secret), doors and secret doors, a mix of cramped corridors and larger rooms.
 7. **Sector modeling:** every room is a sector, every corridor segment is a sector, doors are separate sectors.
-8. **Data-driven catalogs, not hardcoded numbers.** Sprite and tile numbers live in external TOML/JSON catalogs (enemies, pickups, decorations, textures per theme). Never invent tile numbers from memory; derive them from EDuke32's `names.h` / game CON files and human-verified tile viewing. The exact schema is in section 14, and the program can bootstrap a starter catalog itself with the `init-catalog` subcommand (section 14.6) so users tune a working draft instead of writing files from scratch.
+8. **Data-driven catalogs, not hardcoded numbers.** Sprite and tile numbers live in external TOML/JSON catalogs (enemies, pickups, decorations, textures per theme). Never invent tile numbers from memory; derive them from EDuke32's `names.h` / game CON files and human-verified tile viewing. Until catalogs exist (milestones 1–4), use only a tiny verified fixture of tile numbers, with the source of each recorded in `docs/verify.md`. The exact schema is in section 14, and the program can bootstrap a starter catalog itself with the `init-catalog` subcommand (section 14.6) so users tune a working draft instead of writing files from scratch.
 9. **Shareware compatibility option:** each catalog entry carries a flag for shareware availability; `--shareware` restricts generation to those entries.
 10. **Licensing:** ship no game assets (ART/GRP/MAP files from the game). The repo contains only numbers, names and original code.
 11. **Security:** Never hardcode secrets, API keys, passwords, or tokens. Always use environment variables or a secrets manager. Never commit .env or credential files.
@@ -41,7 +41,7 @@ A Rust library plus CLI that writes valid `.map` files. Each map is a random, fu
 - v1 uses axis-aligned geometry only. It is far less fragile than arbitrary angles.
 
 ## 5. Gameplay-critical elements (all **VERIFY** against EDuke32 docs/source)
-- **Player 1 start:** sprite with the player-start picnum, placed in the start room. Also set the header start position.
+- **Player 1 start:** the single-player start comes from the map header (start x/y/z, angle, and start sector) and must lie in the start room. An `APLAYER` sprite is only for multiplayer (DukeMatch / co-op) starts, which are a v1 non-goal; do not require one for single-player maps. **VERIFY** the header fields and that no start sprite is required for single-player.
 - **Level exit:** switch or end-of-level sector with the correct lotag/hitag convention.
 - **Doors:** sector lotag convention for doors, plus any required companion sprites.
 - **Keys and locked doors:** red/blue/yellow key pickups and matching locked doors. The key must be reachable before its lock.
@@ -58,7 +58,7 @@ The CLI has two subcommands:
 ### `generate`
 | Param | Purpose |
 |---|---|
-| `--seed <u64>` | reproducibility |
+| `--seed <u64>` | optional; reproducibility. If omitted, pick a seed from OS entropy, print it, and use that seed |
 | `--rooms <n>` | number of rooms |
 | `--difficulty <1-5>` | scales enemy count/tier, ammo/health scarcity |
 | `--decor <0.0-1.0>` | decorative sprite density |
@@ -85,11 +85,13 @@ CLI flags override the config file. Validate ranges and give clear errors. The p
 - **Ambience:** random shade variation, light sprites, decor clustered along walls and in corners. Decor choice depends on theme and room type.
 - **Difficulty curve:** rooms farther (by graph distance) from the start get tougher enemies. Ammo/health scale inversely with difficulty.
 
-## 8. Validation (a generated map is returned only if it passes)
-1. Structural: closed loops, reciprocal portals, struct sizes and limits, winding.
-2. Sprites are inside their sectors and not inside walls.
-3. **Reachability:** graph search from start must reach the exit; every key reachable before the door it opens.
-4. On failure, retry with a derived seed up to N times, then error out.
+## 8. Validation (a generated map is returned only if it passes the checks enabled for the current milestone)
+The validator is incremental: each milestone enables the checks its features need. Do not weaken a check once it is enabled.
+1. Structural (from milestones 1–2): closed loops, reciprocal portals, struct sizes and limits, winding.
+2. Sprites are inside their sectors and not inside walls (from the milestone that first places sprites; the header start sector must be consistent from milestone 1).
+3. **Reachability** (from milestone 4): graph search from start must reach the exit.
+4. **Key-before-lock** (from milestone 8): every key is reachable before the door it opens.
+5. On failure, retry with a derived seed up to N times, then error out.
 
 ## 9. Testing
 - Unit tests: struct sizes, reader/writer round-trip, polygon/winding helpers, wall splitting.
@@ -101,10 +103,11 @@ CLI flags override the config file. Validate ranges and give clear errors. The p
 `clap` (derive), `serde` + `toml`, `rand` + `rand_chacha`, `thiserror`/`anyhow`, `proptest`. Prefer manual little-endian writing over extra dependencies.
 
 ## 11. Milestones
+Milestones 1–4 use a tiny verified fixture of tile numbers, with the source of each recorded in `docs/verify.md`. Do not invent picnums. Catalogs take over from milestone 5.
 1. Map reader/writer plus a hand-built single-room map that loads in EDuke32.
 2. Two rooms joined by a corridor with correct portals.
 3. Full room placement and corridor generation (spanning tree + loops).
-4. Player start, exit, and the validator.
+4. Player start (map header), exit, and the validator (structural, sprite-in-sector, and start-to-exit reachability; key-before-lock is added in milestone 8).
 5. Catalog schema, loader and validation (section 14), with a tiny hand-written catalog.
 6. `init-catalog` subcommand: `names.h` parsing and draft catalog output (section 14.6). The optional map-harvesting mode (14.6) can follow once the map reader is proven.
 7. Enemies, items and decor driven by catalogs, with difficulty scaling.
@@ -159,6 +162,7 @@ catalogs/
 ### 14.2 Conventions shared by all files
 - **Symbolic names, not numbers.** Sprites are referenced by their `names.h` name (e.g. `LIZTROOP`). Names are resolved to picnums when the catalog is loaded, by parsing a `names.h` (path from `--names-h`, config, or a copy cached in the catalog directory as `names.resolved.toml`). An unknown name is a hard error that points at the file and entry. VERIFY the exact `names.h` line format in the pinned EDuke32 checkout (expected `#define NAME number`, but newer versions may differ).
 - **Raw picnums** are allowed where no symbolic name exists (typically textures). Always accompanied by a `note`.
+- **`placeholder`** (bool, default `false`): `true` marks a draft texture that still needs a real `picnum`. Tile 0 is a valid ART tile and must not be used as a TODO sentinel. A placeholder entry may omit `picnum`. An omitted or empty tile list is also treated as unfilled.
 - **`reviewed`** (bool, default `false`): `true` means a human checked the entry (appearance, tier, flags). Entries written by `init-catalog` are always `reviewed = false`.
 - **`shareware`** (`true` | `false` | `"unknown"`, default `"unknown"`): whether the asset exists in the shareware GRP. `--shareware` mode uses only `true`.
 - **`source`** (string, optional): provenance, e.g. `"names.h:1234"`, `"con:GAME.CON"`, `"harvest:E1L1.MAP"`.
@@ -172,10 +176,10 @@ catalogs/
 | Field | Type | Meaning |
 |---|---|---|
 | `name` | string, unique | theme id used by `--theme` |
-| `wall_tiles` | list of `{picnum, note, weight?}` | wall textures |
+| `wall_tiles` | list of `{picnum?, note, weight?, placeholder?}` | wall textures; use `placeholder = true` and omit `picnum` until filled |
 | `floor_tiles` | list of the same | floor textures |
 | `ceiling_tiles` | list of the same | ceiling textures |
-| `door_tile` | `{picnum, note}` | door texture |
+| `door_tile` | `{picnum?, note, placeholder?}` | door texture; same placeholder rules |
 | `shade_range` | `[min, max]` ints | per-room brightness variation |
 | `decor_groups` | list of strings (optional) | which `decor.toml` `group` values suit this theme |
 | `shareware`, `reviewed`, `source` | as above | |
@@ -264,24 +268,25 @@ reviewed = false
 # themes.toml
 [[theme]]
 name = "dungeon"
-wall_tiles    = [{ picnum = 0, note = "TODO grey brick" }]
-floor_tiles   = [{ picnum = 0, note = "TODO flagstone" }]
-ceiling_tiles = [{ picnum = 0, note = "TODO dark ceiling" }]
-door_tile     = { picnum = 0, note = "TODO door" }
+wall_tiles    = [{ placeholder = true, note = "TODO grey brick" }]
+floor_tiles   = [{ placeholder = true, note = "TODO flagstone" }]
+ceiling_tiles = [{ placeholder = true, note = "TODO dark ceiling" }]
+door_tile     = { placeholder = true, note = "TODO door" }
 shade_range   = [-4, 8]
 decor_groups  = ["dungeon"]
 shareware     = "unknown"
 reviewed      = false
 ```
-A `picnum = 0` placeholder is a draft marker: `generate` must refuse to use any theme containing placeholder textures and say which entries need filling.
+A `placeholder = true` entry (or an omitted / empty tile list) is a draft marker: `generate` must refuse to use any theme containing placeholder or missing textures and say which entries need filling. Never use `picnum = 0` as that marker.
 
 ### 14.5 Loader validation rules
-- All referenced names resolve; all `picnum` values are within the tile range of the target format.
+The loader has a **draft mode** and a **generate / strict mode**. `init-catalog` output must load: either draft mode treats the completeness rules below (every pickup kind, enemy tiers 1–3 usable at each difficulty, no placeholders, every theme has real wall/floor/ceiling/door tiles) as warnings rather than errors, or `init-catalog` emits stub entries so those completeness rules pass. `generate` always applies the strict rules (placeholders and missing required tiles are errors). Report all problems at once, not just the first.
+- All referenced names resolve; all present (non-placeholder) `picnum` values are within the tile range of the target format.
 - Weights > 0; tiers and difficulties in range; `clearance` >= 0; `shade_range` ordered.
 - Every theme has at least one wall, floor and ceiling tile and a door tile.
-- Every tier 1-3 has at least one enemy usable at each difficulty, and every pickup kind has at least one entry, otherwise generation could dead-end. Report all problems at once, not just the first.
-- Placeholder (`picnum = 0`) textures are an error at generation time, a warning at `init-catalog` time.
-- With `--shareware`, filtering must leave every requirement above still satisfied, or fail with a clear message.
+- Every tier 1-3 has at least one enemy usable at each difficulty, and every pickup kind has at least one entry, otherwise generation could dead-end.
+- Placeholder textures (`placeholder = true`, or a missing/empty wall, floor, ceiling or door tile) are an error at generation time, a warning in draft / `init-catalog` mode.
+- With `--shareware`, filtering must leave every strict requirement above still satisfied, or fail with a clear message.
 
 ### 14.6 `init-catalog` subcommand: generate a starter catalog
 Purpose: instead of generating a map, produce a draft catalog the user can tune later. It must be useful with only a `names.h`, and better with extra inputs.
@@ -303,7 +308,7 @@ cli init-catalog --names-h <path> --out catalogs/
 3. **Name-pattern table (built in, easy to edit as data):** classifies pickups and decor by name patterns (e.g. names containing `AMMO`, `HEALTH`, `ACCESS`, `ARMOR`). Patterns live in a data file inside the repo, not in code. VERIFY every pattern against real names.
 4. **Anything it cannot classify** goes to `unclassified.toml` with name, picnum and source, never silently guessed into a category.
 5. **Defaults for tuning fields** (tier, weight, clearance, room_types, placement, blocking) come from conservative defaults plus simple rules (e.g. tier from health if known, else tier 2). All such entries are written with `reviewed = false` and `shareware = "unknown"`.
-6. **Textures:** `names.h` rarely names wall and floor textures. Without extra inputs, the tool writes a theme skeleton with `picnum = 0` placeholders and `TODO` notes (which `generate` will refuse to use). With `--harvest-maps`, see below.
+6. **Textures:** `names.h` rarely names wall and floor textures. Without extra inputs, the tool writes a theme skeleton with `placeholder = true` entries (no `picnum`) and `TODO` notes (which `generate` will refuse to use). With `--harvest-maps`, see below.
 7. **`--harvest-maps` (optional, uses the map reader):** read real `.map` files (the user's own, never committed) and collect which wall, floor and ceiling picnums and which sprite picnums they actually use.
    - Produce one theme per source map (named after the map) with textures weighted by usage frequency, so the textures really are real assets that go together.
    - Use frequencies to set draft `weight` values for decor, pickups and enemies.
@@ -311,7 +316,7 @@ cli init-catalog --names-h <path> --out catalogs/
 8. **`--shareware-maps` (optional):** harvest from official shareware maps. Any asset that appears there is marked `shareware = true`. Assets not seen stay `"unknown"` (absence of evidence is not proof).
 9. **Output rules:** deterministic (sorted by name/picnum), header comment in each file stating the tool version, inputs and date-free provenance, no overwriting without `--force`. `--merge` never modifies an entry with `reviewed = true`.
 10. **Summary:** at the end, print counts per category, number of placeholders still to fill, number of unclassified names, and the next steps for the user (review in Mapster32, set `reviewed = true`).
-11. **Result must load:** a catalog produced by `init-catalog` must pass the loader (14.5), except for the placeholder-texture rule, so that `generate` works immediately once at least one theme has real textures (e.g. via harvesting).
+11. **Result must load:** a catalog produced by `init-catalog` must load under 14.5 (draft mode or with stubs). `generate` still applies the strict rules, so it will refuse placeholder or incomplete catalogs until they are filled (e.g. via harvesting or review).
 
 **Testing for `init-catalog`**
 - Use a tiny synthetic `names.h` and CON snippet written for the tests (do not commit real game or engine files).
