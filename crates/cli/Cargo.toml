@@ -1,0 +1,16 @@
+[package]
+name = "cli"
+version = "0.1.0"
+edition = "2021"
+description = "CLI for the Duke Nukem 3D procedural map generator"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "duke3d-mapgen"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+mapgen = { path = "../mapgen" }

@@ -1,0 +1,10 @@
+[package]
+name = "mapgen"
+version = "0.1.0"
+edition = "2021"
+description = "Build version 7 map reader, writer, and dungeon generator for Duke Nukem 3D"
+license = "MIT"
+publish = false
+
+[dependencies]
+thiserror = "2"
