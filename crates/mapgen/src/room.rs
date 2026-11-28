@@ -15,16 +15,16 @@ use crate::validate::{self, ValidationError};
 
 /// Editor `nullwall.yrepeat` (`build.cpp` `copy_some_wall_members`).
 /// `fixrepeats` then sets `xrepeat` from the wall length and this value.
-const EDITOR_YREPEAT: u8 = 8;
+pub(crate) const EDITOR_YREPEAT: u8 = 8;
 
 /// Half-height, in editor pixels, of a sector Mapster32 creates from scratch
 /// (`ceilingz = -(32<<8)`, `floorz = (32<<8)` in `build.cpp`).
-const EDITOR_HALF_HEIGHT_PIXELS: i32 = 32;
+pub(crate) const EDITOR_HALF_HEIGHT_PIXELS: i32 = 32;
 
 /// Duke's default `floorzoffset` (`premap.cpp` `P_ResetOffsets`: `40 << 8`).
 /// The standing camera is this many pixels above the floor. `player.cpp`
 /// treats `pos.z < floorZ - floorzoffset` as falling.
-const STANDING_OFFSET_PIXELS: i32 = 40;
+pub(crate) const STANDING_OFFSET_PIXELS: i32 = 40;
 
 /// Side length of the room, in tiles. Eight tiles makes each wall 8192 units,
 /// so the editor repeat formula yields `xrepeat` 64 exactly, and the player
@@ -147,7 +147,7 @@ fn axis_length(x0: BuildXy, y0: BuildXy, x1: BuildXy, y1: BuildXy) -> i32 {
 /// Mapster32 `fixrepeats`: `xrepeat = clamp((length * yrepeat) >> 10, 1, 255)`.
 ///
 /// `mulscale10(a, b)` is `(a * b) >> 10` (`source/build/src/build.cpp`).
-fn editor_xrepeat(length: i32, yrepeat: u8) -> u8 {
+pub(crate) fn editor_xrepeat(length: i32, yrepeat: u8) -> u8 {
     let scaled = (i64::from(length) * i64::from(yrepeat)) >> 10;
     scaled.clamp(1, 255) as u8
 }

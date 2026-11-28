@@ -42,6 +42,30 @@
 
 **Reason.** Those numbers come from the editor and from Duke's standing offset, not from a guessed "typical Duke room". Eight tiles makes the repeat formula land on 64 and leaves the player (clipdist far below 1024) space to turn. The room is only 64 pixels tall, so a jump may hit the ceiling; standing clearance was checked against Duke's 18-pixel crush threshold and is recorded in `docs/verify.md`. Whether it feels right in play is a human check.
 
+## 2026-11-28 — Two 8-tile rooms, a 4-tile corridor, a 2-tile doorway
+
+**Decision.** The milestone 2 map is two 8-tile squares. A 4-tile corridor joins them. The doorway is 2 tiles wide and centered, so each joined wall splits into 3 + 2 + 3 tiles. Coordinates start at the origin and run +X. The header start is the center of the first room, angle 0 (facing the corridor). No seed, no RNG.
+
+**Reason.** Eight tiles is the verified milestone 1 room, so full-wall repeats stay 64. The doorway has to sit strictly inside the wall or the split would drop a piece, which is not the three-segment doorway in SPEC.md section 4. Four tiles of corridor is the spacing between the rooms: their interiors do not overlap, and they meet only on the portal segments. Two tiles is 2048 Build units, wider than Duke's `clipdist` of 164 on both sides (`premap.cpp` `P_ResetExtents`), so the opening is not a slit the player cannot enter. Sources are in `docs/verify.md`.
+
+## 2026-11-28 — An opening has `cstat` 0
+
+**Decision.** Portal walls store `cstat` 0. Solid walls keep the milestone 1 bits (`CSTAT_WALL_BLOCK` and `CSTAT_WALL_BLOCK_HITSCAN`). `overpicnum` stays 0. The mask bit is clear.
+
+**Reason.** `clipmove` treats a red wall as solid when bit 0 is set (`clip.cpp`). Bit 6 is the hitscan mask (`CLIPMASK1`). Bit 4 would draw `overpicnum` as a see-through mask, which is the "see-through wall" this milestone must not emit. `cstat` 0 is the editor's memset default for a new wall. Mapster32 paints a non-blocking two-sided wall with `editorcolors[4]`, and `vgapal16[4]` is red; a blocking two-sided wall uses `editorcolors[5]` (magenta). Both sides of each pair use the same `cstat`, so the mismatch color (`editorcolors[2]`) is not used. The human checklist asks for red walls only at the portals.
+
+## 2026-11-28 — Adjacent sectors share the editor default height
+
+**Decision.** All three sectors use `ceilingz = -(32<<8)` and `floorz = +(32<<8)`. The step across a portal is 0. The validator does not yet enforce a numeric step limit.
+
+**Reason.** The verified walk-up is `autostep` (`20<<8` standing, `4<<8` crouching). A step of 0 is inside that. Jump height is not a single constant in the player code consulted (it is a run of `sintable` impulses). Milestone 8 owns height variation. Enabling a numeric ceiling now would freeze a number we might have to revise, and an enabled check must not be weakened. Equal heights satisfy SPEC.md section 4 without guessing a jump limit.
+
+## 2026-11-28 — Every sector must be reachable from the start sector
+
+**Decision.** The validator, after the milestone 1 checks, walks `nextsector` from the header start and rejects a map that leaves any sector unvisited. Key-before-lock is not added. The winding oracle stays Mapster32's `clockdir`; the two-room tests also require positive shoelace area.
+
+**Reason.** This milestone's map has no exit, so SPEC.md section 8 item 3 ("start reaches the exit") is still milestone 4. The prompt requires both rooms reachable from the start. The corridor is a sector, so the check is "every sector on the portal graph". That matches the later spanning-tree rule that every room is reachable, and it does not add lock logic. Shoelace stays a cross-check, as decided on 2026-11-27: `clockdir` is what the editor uses, and on these convex loops the two agree.
+
 ## 2026-11-27 — Clockwise test follows Mapster32's `clockdir`
 
 **Decision.** The validator's winding check is a port of `clockdir`, widened to `i64` for the cross product. Shoelace signed area is a helper and a test cross-check, not the pass/fail test.

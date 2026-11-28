@@ -197,3 +197,45 @@ Appearance of tile 626 is not verified. That is a human check (`docs/needs-human
 | `eduke32 -map [file.map]` | same file, help text and the `-map` handler around line 411 |
 | `mapster32 -g [file.grp]` | `source/duke3d/src/astub.cpp` `G_ShowParameterHelp` around line 7972 |
 | `mapster32 <file.map>` | `astub.cpp` around line 8345: a bare `.map` argument calls `B_SetBoardFileName` |
+
+## Milestone 2: portals, splits, step height
+
+Sources consulted 2026-11-28, still under `vendor-ref/eduke32/`. Nothing here was taken from memory.
+
+### What a red wall is
+
+| What | Source | Conclusion |
+|---|---|---|
+| A red wall is `nextwall >= 0` and `nextsector >= 0` | `source/build/include/build.h` `redwallp` (around line 1462): "Is `<wal>` a red wall ... `.nextsector >= 0 iff .nextwall >= 0`" | Both fields set, or both -1. The milestone 1 pairing check already enforces that. |
+| Reversed endpoints | `source/duke3d/src/m32common.cpp` `walls_are_consistent` (around line 663): `wall[w2]` is `POINT2(w1)` and the other way around | The portal partner must start where the first wall ends. |
+| 2D color | `source/build/src/2d.cpp` `editorDraw2dWall` (around line 882). `nextwall < 0` uses `editorcolors[15]`. A two-sided wall with bit 0 clear uses `editorcolors[4]`. Bit 0 set uses `editorcolors[5]`. Differing bit 0 on the two sides uses `editorcolors[2]`. | Openings must have bit 0 clear on both sides, or Mapster32 will not draw the classic red. |
+| Palette of those indices | `source/build/src/engine.cpp` `vgapal16` (around line 1552). Stored as B, G, R. Index 4 is `0,0,170` (red). Index 5 is `170,0,170` (magenta). Index 15 is `255,255,255` (white). | `editorcolors[4]` is red, `[5]` is magenta, `[15]` is white. |
+
+### Walking through a portal
+
+| What | Source | Conclusion |
+|---|---|---|
+| A two-sided wall blocks movement when bit 0 is set | `source/build/src/clip.cpp` `clipmove` (around line 1626): `nextsector < 0 \|\| (cstat & dawalclipmask)` clips. Otherwise `cliptestsector` decides. | An opening leaves bit 0 clear. `cstat` 0 is also the editor's new-wall default. |
+| Movement mask | `source/build/include/build.h` `CLIPMASK0` is `((1L)<<16)+1`. `clip.cpp` takes the low 16 bits as the wall mask | Bit 0. Same bit as `CSTAT_WALL_BLOCK`. |
+| Hitscan mask | `CLIPMASK1` is `((256L)<<16)+64`. `clip.cpp` hitscan (around line 3010) uses that wall mask | Bit 6 (`CSTAT_WALL_BLOCK_HITSCAN`). An opening leaves it clear so a shot is not stopped by an invisible doorway. |
+| Masked / see-through | `buildtypes.h` `CSTAT_WALL_MASKED = 1<<4`. `buildinf.txt` cstat bit 4: "masking wall" | Do not set it. A masked wall draws `overpicnum` with holes. The milestone 2 doorway is an unmasked opening: the next sector shows through, which is not a mask. |
+| Player radius | `source/duke3d/src/premap.cpp` `P_ResetExtents`: `clipdist = 164` | The doorway is 2 tiles (2048 units). 2048 is wider than 164 on both sides, so the opening is not narrower than the player. |
+
+### Wall splitting
+
+| What | Source | Conclusion |
+|---|---|---|
+| Inserting a point splits one wall into two | `source/build/src/build.cpp` `do_insertpoint` (around line 9110): `wallnum++`, copy the wall, old `point2` becomes the new wall, new wall gets the inserted x/y | Two insertions on one wall produce three segments in `point2` order: the original start, the first new point, the second new point, then the original end. That is left, portal, right. |
+| `xrepeat` follows length | `fixrepeats` (around line 9368): `clamp(mulscale10(wallength, yrepeat), 1, 255)` | Same formula as milestone 1. Split pieces are shorter, so their `xrepeat` is smaller (24 / 16 / 24 for the 3+2+3 tile split, 32 for the 4-tile corridor). |
+| `wallength` | `source/build/src/engine.cpp` `wallength` (around line 14280): integer hypotenuse | On an axis-aligned wall that is `|dx| + |dy|`. |
+
+### Step height
+
+| What | Source | Conclusion |
+|---|---|---|
+| Standing auto-step | `premap.cpp` `P_ResetExtents`: `autostep = 20 << 8`, `autostep_sbw = 4 << 8` | 20 editor pixels walking, 4 while crouching. |
+| What `clipmove` is given | `player.cpp` around line 5774: `clipmove(..., clipdist, (4L<<8), stepHeight, CLIPMASK0)`. `stepHeight` is `autostep` or `autostep_sbw` (around line 5062) | Floor tolerance is the auto-step. Ceiling tolerance passed here is 4 pixels. |
+| When a step clips | `source/build/include/clip.h` `CLIPCURBHEIGHT (1<<8)`. `clip.cpp` `cliptestsector` (around line 851): a floor step clips when the next floor is more than one pixel higher and `posz >= nextFloor - (flordist - 1)` | A step of 0 does not clip. The three sectors use the same editor heights, so the step is 0, inside the 20-pixel walk-up. |
+| Jump | `player.cpp` around line 5572: while jumping, `vel.z` is reduced by `sintable[...] / 12` until `jumping_counter` passes 1280 | Not a single stored height. Not used as a limit. Recorded so it is not invented later. |
+
+The z scale is unchanged (`<< 8`). See the milestone 1 section and `docs/decisions.md`.
