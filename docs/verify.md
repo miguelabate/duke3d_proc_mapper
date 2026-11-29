@@ -299,3 +299,60 @@ Our sectors are the editor default, floor `+(32<<8)`, ceiling `-(32<<8)`. Duke s
 A 16-repeat button 8 pixels above the floor has height `(93*16)<<2` = 5952. Its top is at `6144 - 5952` = 192, which is below all three rays. Open would miss it. A 24-repeat button has height `(93*24)<<2` = 8928. Its top is at `6144 - 8928` = -2784, which is above the eye ray and still below the ceiling (-8192). All three rays hit. 24 is a repeat the shipping maps use; it is not a guessed tile number.
 
 The button sits 1 Build unit in front of the wall, not on the segment. Official maps sit at distance 0 or 1. Mapster32's `correct_ornamented_sprite` (`build.cpp` around line 2285) places a wall-aligned ornament at the hitscan point, then if `inside()` is not 1, nudges it one unit along the inward normal (`x -= ksgn(dy)`, `y += ksgn(dx)`). `inside()` (`engine.cpp` around line 12442) returns 1 immediately only for a wall *vertex* (`EXACTLY_ON_WALL_POINT`). A midpoint on a horizontal edge of a rectangular sector is not inside, so the 1-unit nudge is required there to keep `sectnum` valid. Distance 0 would sit on the segment; the validator still rejects that (a point on the wall is the wall itself), and a sprite on the wall line can z-fight. 1 unit matches the editor nudge, stays inside the sector, and is visually flush. An earlier 128-unit inset (an eighth of a tile) floated in front of the wall (Mike's playtest of `m4_seed1.map`, 2026-11-29). `P_FindWall` still hits the wall behind the button: the sprite does not set `CSTAT_SPRITE_BLOCK`. `neartag`'s range is 1280 and Duke's `clipdist` is 164, so Open still reaches it. The 8-pixel z and yrepeat 24 are unchanged; they are about the standing use-ray, not the xy inset. Recorded in `docs/decisions.md`.
+
+## Milestone 5: catalog names and the name-table format
+
+Sources consulted 2026-11-29, still under `vendor-ref/eduke32/`. Nothing here was taken from memory. The loader does not place these sprites. The shipped catalog records them so a strict load has something real to resolve. Appearance, tiers, and shareware are not verified; `reviewed = false` and `shareware = "unknown"` say that. See `docs/decisions.md` and `docs/needs-human-check.md`.
+
+### `names.h` line format
+
+`source/duke3d/src/names.h` in the pinned checkout:
+
+- A leading `/* ... */` block comment (lines 2–20).
+- Blank lines.
+- `//` comments (line 785: `// These tile positions are reserved!`).
+- `#define NAME <decimal>` lines. Every define is an ASCII identifier and a decimal integer. There is no hex, no expression, no `#include`, and no other preprocessor directive. The largest number in the file is 6143 (`RESERVEDSLOT12`), which is below `MAXTILES`.
+
+The parser accepts that shape, plus a trailing `//` on a define line (ordinary for the shape, not present on the pinned defines). It rejects hex, extra tokens, and other `#` lines. Recorded in `docs/decisions.md`.
+
+### Tile range
+
+`MAXTILES` is 30720 (`source/build/include/build.h` line 94). Confirmed again; not a new constant. A catalog picnum must be in `0..30720`. Tile 0 is in range. The loader does not treat it as a TODO sentinel.
+
+Sector shade is an `i8` (offsets 20 and 28 in the sector table above). `shade_range` values that do not fit in `-128..=127` are rejected.
+
+### Catalog picnums
+
+Line numbers are `source/duke3d/src/names.h`. The same numbers are cached in `catalogs/names.resolved.toml`.
+
+| Name | picnum | Line | Catalog role | Why this classification |
+|---|---|---|---|---|
+| `BRICK` | 626 | 207 | theme wall, floor, ceiling, and door stand-in | Already the milestone 1 fixture. The door field uses it so the shipped catalog does not introduce an unverified door tile. |
+| `LIZTROOP` | 1680 | 428 | enemy, draft tier 1 | `game.cpp` `A_Spawn` (around line 2033) treats it as an actor: skill filter, `max_actors_killed`, `STAT_ZOMBIEACTOR` / `STAT_ACTOR`. |
+| `PIGCOP` | 2000 | 455 | enemy, draft tier 2 | Same spawn case, around line 2036. |
+| `LIZMAN` | 2120 | 460 | enemy, draft tier 3 | Same spawn case, around line 2037. |
+| `SHOTGUNAMMO` | 49 | 57 | pickup, ammo | Mapster32 item counter `astub.cpp` around line 1069: `"Shot     =", SHOTGUNAMMO` under "Ammo Count". |
+| `SHOTGUNSPRITE` | 28 | 42 | pickup, weapon | `astub.cpp` around line 1055: `"Shotgun  =", SHOTGUNSPRITE` under "Weapon Count". |
+| `COLA` | 51 | 58 | pickup, health | `astub.cpp` around line 1032: `"10%health=", COLA`. |
+| `SHIELD` | 54 | 61 | pickup, armor | `astub.cpp` around line 1036: `"Shields  =", SHIELD`. `gameexec.cpp` `GET_SHIELD` adds shield amount. |
+| `ACCESSCARD` | 60 | 66 | pickup, key, color blue | `gameexec.cpp` `VM_AddInventory` `GET_ACCESS` (around line 1032) grants access from the sprite palette. See the palette table below. |
+| `STEROIDS` | 55 | 62 | pickup, powerup | `astub.cpp` around line 1042: `"Steroids =", STEROIDS` under "Inventory". The schema has no inventory kind; `powerup` is the slot used. Draft, `reviewed = false`. |
+| `TREE1` | 908 | 262 | decor, group `fixture`, blocking | `game.cpp` `A_Spawn` around line 2306: `case TREE1__` sets `cstat = 257` and `STAT_STANDABLE`. |
+
+`cstat` 257 is `CSTAT_SPRITE_BLOCK` (1) plus `CSTAT_SPRITE_BLOCK_HITSCAN` (`1<<8`, `buildtypes.h`). Bit 0 blocks movement (`CLIPMASK0`'s sprite mask is that bit). `blocking = true` on `TREE1` comes from that, not from a guess.
+
+Tiers, weights, clearance, and `room_types` in the shipped catalog are not in this table. They are drafts. `game.cpp` around line 2089 sets `clipdist = 80` on these actors (except the boss/shark branch). That value was not copied into `clearance`: the catalog field is a generator spacing hint in Build x/y units, and the clipdist scale was not re-derived here. `reviewed = false` covers it.
+
+### Key palette (not applied to maps yet)
+
+| `key_color` | sprite / switch `pal` | `got_access` bit | Quote |
+|---|---|---|---|
+| blue | 0 | 0 (`|= 1`) | `QUOTE_NEED_BLUE_KEY` |
+| red | 21 | 1 (`|= 2`) | `QUOTE_NEED_RED_KEY` |
+| yellow | 23 | 2 (`|= 4`) | `QUOTE_NEED_YELLOW_KEY` |
+
+`sector.cpp` `P_ActivateSwitch` around line 1318: `key_switchpal = { 0, 21, 23 }` next to those three quotes, in that order. `gameexec.cpp` `VM_AddInventory` around line 1033 sets the matching bit from `vm.pSprite->pal`. The shipped key is blue (pal 0), which is also the editor's zero palette. Milestone 8 owns writing the palette onto a sprite.
+
+### Skill filter, not applied
+
+`game.cpp` `A_Spawn` around line 2103 hides an actor when `pSprite->lotag > ud.player_skill`. That is the engine's skill filter. The catalog's `min_difficulty` is not written into `lotag` in this milestone, and the mapping from `--difficulty` 1–5 onto `ud.player_skill` is not decided here. Recorded so it is not invented as a picnum or a lotag.

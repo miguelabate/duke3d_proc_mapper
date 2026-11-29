@@ -1,0 +1,37 @@
+# Enemies for the milestone 5 catalog. Names and picnums are from names.h
+# (docs/verify.md). tier, weight, clearance, and room_types are drafts:
+# actor health lives in CON files that are not in this checkout, so the
+# numbers are not engine constants. reviewed = false until a human checks them.
+
+[[enemy]]
+name = "LIZTROOP"
+tier = 1
+min_difficulty = 1
+weight = 10
+clearance = 512
+room_types = ["monster_den", "corridor", "trap"]
+shareware = "unknown"
+reviewed = false
+source = "names.h:428"
+
+[[enemy]]
+name = "PIGCOP"
+tier = 2
+min_difficulty = 1
+weight = 8
+clearance = 512
+room_types = ["monster_den", "trap"]
+shareware = "unknown"
+reviewed = false
+source = "names.h:455"
+
+[[enemy]]
+name = "LIZMAN"
+tier = 3
+min_difficulty = 1
+weight = 6
+clearance = 768
+room_types = ["monster_den"]
+shareware = "unknown"
+reviewed = false
+source = "names.h:460"

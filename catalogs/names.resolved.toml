@@ -1,0 +1,55 @@
+# Cached name -> picnum table for this catalog.
+# Format accepted by the loader: [[name]] with name, picnum, and optional source.
+# Sorted by name. Line numbers are names.h in the pinned EDuke32 checkout
+# (docs/verify.md). generate uses this when --names-h is omitted.
+# unclassified.toml is not a name table and is ignored by generate.
+
+[[name]]
+name = "ACCESSCARD"
+picnum = 60
+source = "names.h:66"
+
+[[name]]
+name = "COLA"
+picnum = 51
+source = "names.h:58"
+
+[[name]]
+name = "LIZMAN"
+picnum = 2120
+source = "names.h:460"
+
+[[name]]
+name = "LIZTROOP"
+picnum = 1680
+source = "names.h:428"
+
+[[name]]
+name = "PIGCOP"
+picnum = 2000
+source = "names.h:455"
+
+[[name]]
+name = "SHIELD"
+picnum = 54
+source = "names.h:61"
+
+[[name]]
+name = "SHOTGUNAMMO"
+picnum = 49
+source = "names.h:57"
+
+[[name]]
+name = "SHOTGUNSPRITE"
+picnum = 28
+source = "names.h:42"
+
+[[name]]
+name = "STEROIDS"
+picnum = 55
+source = "names.h:62"
+
+[[name]]
+name = "TREE1"
+picnum = 908
+source = "names.h:262"

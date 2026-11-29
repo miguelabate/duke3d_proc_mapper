@@ -1,0 +1,17 @@
+# Hand-written milestone 5 catalog. Picnums are from names.h; see docs/verify.md.
+# reviewed = false until a human checks appearance in Mapster32.
+# shareware = "unknown" until a human checks the shareware GRP.
+# generate does not apply these tiles yet (milestone 8). The default path,
+# with no --catalog, still uses the verified fixture directly.
+
+[[theme]]
+name = "fixture"
+wall_tiles = [{ picnum = 626, note = "BRICK, names.h:207", weight = 1 }]
+floor_tiles = [{ picnum = 626, note = "BRICK, names.h:207", weight = 1 }]
+ceiling_tiles = [{ picnum = 626, note = "BRICK, names.h:207", weight = 1 }]
+door_tile = { picnum = 626, note = "BRICK, names.h:207; fixture stand-in until a door texture is reviewed" }
+shade_range = [0, 0]
+decor_groups = ["fixture"]
+shareware = "unknown"
+reviewed = false
+source = "names.h:207"
