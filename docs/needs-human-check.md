@@ -10,7 +10,7 @@ From the repo root (`/home/miguel/code/duke3d_proc_mapper`):
 cargo run -p cli -- generate-room --out out/room.map
 ```
 
-That writes a version 7 map with one square sector, no sprites, and player 1's start in the header. `out/` is git-ignored.
+That writes a version 7 map with one square sector, player 1's start in the header, and one nuke-button sprite on the east wall. `out/` is git-ignored.
 
 ## Load in EDuke32
 
@@ -47,7 +47,7 @@ Binary: `vendor-ref/eduke32/mapster32`. A bare `.map` argument is the board (`so
 Checklist:
 
 - [ ] The map opens with no corruption dialog.
-- [ ] 2D view shows one clockwise rectangle, four walls, no red walls, no sprites.
+- [ ] 2D view shows one clockwise rectangle, four walls, no red walls, and one sprite (the nuke button) on the east wall, not an `APLAYER`.
 - [ ] The player start arrow is in the middle of the room, facing +X (angle 0).
 - [ ] Sector lotag and hitag are 0. Wall lotag and hitag are 0.
 - [ ] Wall, floor, and ceiling picnum are 626 (`BRICK` in `names.h`). In the tile selector, confirm that tile looks like a surface and not a garbage sprite. If it looks wrong, record the tile that should replace it; do not guess a replacement in code.
@@ -65,7 +65,7 @@ From the repo root:
 cargo run -p cli -- generate-two-rooms --out out/two_rooms.map
 ```
 
-That writes a version 7 map: sector 0 is an 8-tile start room, sector 1 is a 4-tile by 2-tile corridor, sector 2 is the far 8-tile room. No sprites. The header start is the center of sector 0, angle 0, facing the corridor. `out/` is git-ignored.
+That writes a version 7 map: sector 0 is an 8-tile start room, sector 1 is a 4-tile by 2-tile corridor, sector 2 is the far 8-tile room. The header start is the center of sector 0, angle 0, facing the corridor. One nuke-button sprite is on the far wall of sector 2. `out/` is git-ignored.
 
 ### Load in EDuke32
 
@@ -98,7 +98,7 @@ Checklist:
 - [ ] 2D view shows two rectangles and a corridor between them. Each room wall at the join is three segments (left, portal, right). The corridor is four walls.
 - [ ] Red walls are only the two doorway pairs (four walls). No unexpected red walls. Solid walls are white, not red.
 - [ ] The player start arrow is in the middle of the first room, facing +X (angle 0), toward the corridor.
-- [ ] Sector and wall lotag and hitag are 0. No sprites.
+- [ ] Sector and wall lotag and hitag are 0. One sprite: the nuke button in the far room, not an `APLAYER`.
 - [ ] Wall, floor, and ceiling picnum are 626 (`BRICK`). If that tile looks wrong, record a replacement; do not guess one in code.
 
 ## BSP layout (milestone 3)
@@ -115,7 +115,7 @@ cargo run -p cli -- generate --seed 1 --rooms 10 --loops 2 --out out/m3_seed1_lo
 cargo run -p cli -- generate --seed 2 --rooms 10 --loops 2 --out out/m3_seed2_loops.map
 ```
 
-The first command is the one in `AGENTS.md`. It writes a spanning tree (no extra loops). The other two add two extra connections. The program prints `seed: ...` before the path. Player 1's start is the header, in the top-left room, angle 0, no sprites. Ceiling height is still the editor default (64 pixels).
+The first command is the one in `AGENTS.md`. It writes a spanning tree (no extra loops). The other two add two extra connections. The program prints `seed: ...` before the path. Player 1's start is the header, in the top-left room, angle 0. One nuke-button sprite is in the farthest room. Ceiling height is still the editor default (64 pixels).
 
 ### Load in EDuke32
 
@@ -153,5 +153,60 @@ Checklist, for the same three maps:
 - [ ] Red walls are only at intended portals (a room/corridor join, or a corridor elbow). No unexpected red walls. Solid walls are white, not red.
 - [ ] No see-through walls. A doorway is an opening, not a masked hole.
 - [ ] The player start arrow is inside the top-left room, facing +X (angle 0), not on a wall.
-- [ ] Sector and wall lotag and hitag are 0. No sprites.
+- [ ] Sector and wall lotag and hitag are 0. One sprite: the nuke button, not an `APLAYER`.
 - [ ] Wall, floor, and ceiling picnum are 626 (`BRICK`). If that tile looks wrong, record a replacement; do not guess one in code.
+
+## Start and exit (milestone 4)
+
+Same GRP folder and the same `-j` rule as above. Do not use `-g`. The hand-built maps have no seed. The seeded maps print `seed: ...`.
+
+The exit is a wall-mounted nuke button (picnum 142, `lotag` -1, `pal` 0). It is 8 editor pixels above the floor and 128 Build units in front of a solid wall. Press Open (the use key; `gamefunc_Open` sets `SK_OPEN` in `player.cpp`) while standing in front of it and looking at it. If nothing happens, check the Open binding in the game; do not guess a different sprite.
+
+### Generate
+
+From the repo root. `out/` is git-ignored.
+
+```sh
+cargo run -p cli -- generate-room --out out/room.map
+cargo run -p cli -- generate-two-rooms --out out/two_rooms.map
+cargo run -p cli -- generate --seed 1 --rooms 10 --difficulty 3 --out out/m4_seed1.map
+cargo run -p cli -- generate --seed 1 --rooms 10 --loops 2 --out out/m4_seed1_loops.map
+```
+
+`generate-room` puts the button on the east wall of the only room, which is the wall the start faces (angle 0). `generate-two-rooms` puts it on the far wall of the second room (sector 2), at about (20352, 4096). The seeded maps put it in the farthest room. For seed 1, ten rooms, that sprite is in sector 9, facing north (angle 1536), at about (35840, 38784), with or without `--loops 2`.
+
+### Load in EDuke32
+
+Binary: `vendor-ref/eduke32/eduke32`. Repeat for each file. Example for the seeded map:
+
+```sh
+/home/miguel/code/duke3d_proc_mapper/vendor-ref/eduke32/eduke32 \
+  -j /home/miguel/games/duke3d \
+  -map /home/miguel/code/duke3d_proc_mapper/out/m4_seed1.map
+```
+
+Checklist, for the single room, the two-room map, and seed 1 (no loops and two loops):
+
+- [ ] The process starts and loads the map (no "invalid version" / "bad player start point").
+- [ ] The player spawns in the start room, standing, not in the void and not crushed into the ceiling. In the single room and the two-room map that room is the first one, and the view faces +X. In the seeded maps it is the top-left room, angle 0.
+- [ ] Walking can reach the room with the nuke button. In the two-room map that is the far room. In the seeded maps it is not the start room.
+- [ ] Standing in front of the button and pressing Open ends the level (the fist animation, then the level exit). It does not warp to a secret level, and it does not do nothing.
+- [ ] The floor does not damage the player. Ceiling height is still 64 pixels. Note if a jump hits it.
+
+### Open in Mapster32
+
+Binary: `vendor-ref/eduke32/mapster32`. Example:
+
+```sh
+/home/miguel/code/duke3d_proc_mapper/vendor-ref/eduke32/mapster32 \
+  -j /home/miguel/games/duke3d \
+  /home/miguel/code/duke3d_proc_mapper/out/m4_seed1.map
+```
+
+Checklist, for the same maps:
+
+- [ ] The map opens with no corruption dialog.
+- [ ] The player start arrow is inside the start room, facing +X (angle 0), not on a wall. There is no `APLAYER` sprite.
+- [ ] One sprite, picnum 142 (`NUKEBUTTON`), `cstat` 80, `pal` 0, `lotag` -1, `hitag` 0, `statnum` 0. It sits just in front of a solid wall, not in a doorway and not in the void.
+- [ ] In the tile selector, tile 142 looks like the nuke button. If it does not, record that; do not guess a replacement in code.
+- [ ] Red walls are only at intended portals. The button's wall is white (solid), not red, and its `overpicnum` is 0.
