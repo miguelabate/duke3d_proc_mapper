@@ -1,22 +1,29 @@
 //! Library for Duke Nukem 3D Build version 7 maps.
 //!
 //! Milestone 1 is the map reader/writer and one hand-built room. Milestone 2
-//! joins two rooms with a corridor and reciprocal portals. Later milestones
-//! add layout, decoration, and catalogs. Nothing in this crate reads the
-//! filesystem except [`mapfile`].
+//! joins two rooms with a corridor and reciprocal portals. Milestone 3 places
+//! rooms with a BSP and connects them by a spanning tree plus extra loops.
+//! Later milestones add decoration and catalogs. Nothing in this crate reads
+//! the filesystem except [`mapfile`].
 
 #![deny(unsafe_code)]
 
 pub mod fixture;
 pub mod geometry;
+pub mod layout;
 pub mod mapfile;
+pub mod params;
 pub mod portals;
 pub mod room;
 pub mod two_rooms;
 pub mod units;
 pub mod validate;
 
+pub use layout::generate;
 pub use mapfile::Map;
+pub use params::{
+    GenerateError, GenerateParams, DEFAULT_ROOM_MAX, DEFAULT_ROOM_MIN, MIN_ROOM_TILES,
+};
 pub use room::single_room;
 pub use two_rooms::two_rooms;
 pub use validate::{validate, ValidationError};

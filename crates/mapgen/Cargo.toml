@@ -7,4 +7,9 @@ license = "MIT"
 publish = false
 
 [dependencies]
+rand = "0.8"
+rand_chacha = "0.3"
 thiserror = "2"
+
+[dev-dependencies]
+proptest = "1"

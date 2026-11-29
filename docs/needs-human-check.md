@@ -1,6 +1,6 @@
 # Needs a human
 
-Things this milestone cannot confirm without the game. The map is deterministic: there is no seed.
+Things the generator cannot confirm without the game. The hand-built maps have no seed. Seeded layouts print the seed they used; the commands below include it.
 
 ## Generate
 
@@ -98,5 +98,60 @@ Checklist:
 - [ ] 2D view shows two rectangles and a corridor between them. Each room wall at the join is three segments (left, portal, right). The corridor is four walls.
 - [ ] Red walls are only the two doorway pairs (four walls). No unexpected red walls. Solid walls are white, not red.
 - [ ] The player start arrow is in the middle of the first room, facing +X (angle 0), toward the corridor.
+- [ ] Sector and wall lotag and hitag are 0. No sprites.
+- [ ] Wall, floor, and ceiling picnum are 626 (`BRICK`). If that tile looks wrong, record a replacement; do not guess one in code.
+
+## BSP layout (milestone 3)
+
+Same GRP folder and the same `-j` rule as above. Do not use `-g`. `--difficulty` is accepted and does not change the map. `--loops` is a count of extra corridors, not a fraction.
+
+### Generate
+
+From the repo root. These three files are the ones to look at. `out/` is git-ignored.
+
+```sh
+cargo run -p cli -- generate --seed 1 --rooms 10 --difficulty 3 --out out/m3_seed1.map
+cargo run -p cli -- generate --seed 1 --rooms 10 --loops 2 --out out/m3_seed1_loops.map
+cargo run -p cli -- generate --seed 2 --rooms 10 --loops 2 --out out/m3_seed2_loops.map
+```
+
+The first command is the one in `AGENTS.md`. It writes a spanning tree (no extra loops). The other two add two extra connections. The program prints `seed: ...` before the path. Player 1's start is the header, in the top-left room, angle 0, no sprites. Ceiling height is still the editor default (64 pixels).
+
+### Load in EDuke32
+
+Binary: `vendor-ref/eduke32/eduke32`. Repeat for each file above. Example for seed 1 with loops:
+
+```sh
+/home/miguel/code/duke3d_proc_mapper/vendor-ref/eduke32/eduke32 \
+  -j /home/miguel/games/duke3d \
+  -map /home/miguel/code/duke3d_proc_mapper/out/m3_seed1_loops.map
+```
+
+Checklist, for seed 1 (no loops) and for seeds 1 and 2 (two loops):
+
+- [ ] The process starts and loads the map (no "invalid version" / "bad player start point").
+- [ ] The view starts inside a room, standing, not in the void and not crushed into the ceiling.
+- [ ] Walking can reach every room and every corridor. No room is sealed off. Coming back works.
+- [ ] Corridor walls block movement. Doorways can be walked through. The player is not pushed out at a join.
+- [ ] No see-through walls: solid walls do not show the void, and a doorway is an opening into the next sector, not a masked hole.
+- [ ] The floor does not damage the player. Ceiling height matches the milestone 1 room (64 pixels). Note if a jump hits it.
+
+### Open in Mapster32
+
+Binary: `vendor-ref/eduke32/mapster32`. Example:
+
+```sh
+/home/miguel/code/duke3d_proc_mapper/vendor-ref/eduke32/mapster32 \
+  -j /home/miguel/games/duke3d \
+  /home/miguel/code/duke3d_proc_mapper/out/m3_seed1_loops.map
+```
+
+Checklist, for the same three maps:
+
+- [ ] The map opens with no corruption dialog.
+- [ ] 2D view shows rectangular rooms and rectangular corridors. Sectors do not overlap. They meet only at doorways.
+- [ ] Red walls are only at intended portals (a room/corridor join, or a corridor elbow). No unexpected red walls. Solid walls are white, not red.
+- [ ] No see-through walls. A doorway is an opening, not a masked hole.
+- [ ] The player start arrow is inside the top-left room, facing +X (angle 0), not on a wall.
 - [ ] Sector and wall lotag and hitag are 0. No sprites.
 - [ ] Wall, floor, and ceiling picnum are 626 (`BRICK`). If that tile looks wrong, record a replacement; do not guess one in code.

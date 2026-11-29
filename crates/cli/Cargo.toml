@@ -14,3 +14,4 @@ path = "src/main.rs"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 mapgen = { path = "../mapgen" }
+rand = "0.8"
