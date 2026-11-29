@@ -1,6 +1,6 @@
 # duke3d_proc_mapper
 
-A Rust library and CLI that writes Build **version 7** `.map` files for Duke Nukem 3D (Mapster32 / EDuke32). Milestone 1 is the map reader/writer and one hand-built room. Milestone 2 is two rooms joined by a corridor with reciprocal portals. Milestone 3 is a seeded BSP layout: rectangular rooms, a spanning tree of corridors, and optional extra loops. Milestone 4 adds the level exit: generated maps include a header player start and a nuke-button sprite in the farthest room.
+A Rust library and CLI that writes Build **version 7** `.map` files for Duke Nukem 3D (Mapster32 / EDuke32). Milestone 1 is the map reader/writer and one hand-built room. Milestone 2 is two rooms joined by a corridor with reciprocal portals. Milestone 3 is a seeded BSP layout: rectangular rooms, a spanning tree of corridors, and optional extra loops. Milestone 4 adds the level exit: generated maps include a header player start and a nuke-button sprite in the farthest room. Milestone 5 loads a catalog (textures, enemies, pickups, decor) and validates it. The default generate path still uses the verified fixture and does not read `catalogs/`.
 
 The design is in [SPEC.md](SPEC.md). Agent rules are in [AGENTS.md](AGENTS.md).
 
@@ -41,5 +41,23 @@ cargo run -p cli -- generate --seed 1 --rooms 10 --loops 2 --out out/test.map
 `--seed` is optional. If you omit it, the program draws one `u64` from OS entropy, prints `seed: ...`, and uses that for every later choice. The same seed and params write the same bytes.
 
 `--rooms` is required. `--loops` is a count of extra corridors after the spanning tree (default 0), not a fraction. `--room-size` is `<min>-<max>` in tiles (default `6-10`; the minimum cannot be below 4). `--difficulty` is accepted and does not change the map yet. Player 1's start is the header, in the top-left room, not an `APLAYER` sprite. The exit is a nuke button in the room farthest from that start.
+
+If you omit `--catalog`, the map uses the verified fixture tiles (`BRICK` 626, nuke button 142) and does not read `catalogs/`. That is the default, so the commands above stay byte-identical. SPEC.md lists `catalogs/` as the default directory; this milestone keeps the fixture unless you pass `--catalog`. See [docs/decisions.md](docs/decisions.md).
+
+## Validate a catalog
+
+```sh
+cargo run -p cli -- generate --seed 1 --rooms 10 --catalog catalogs/ --out out/test.map
+```
+
+That loads `catalogs/` in strict mode, prints any `reviewed = false` warnings to stderr, and still writes the fixture map. Catalog textures are not applied yet (milestone 8), and enemies, pickups, and decor are not placed (milestone 7). The hand-written catalog is strict-valid and unreviewed, so:
+
+- `--strict-catalog` fails until a human sets `reviewed = true`.
+- `--shareware` fails until entries are marked `shareware = true`. `"unknown"` is not enough.
+- `--theme fixture` selects that theme for the check. It does not retexture the map.
+- `--names-h path/to/names.h` resolves sprite names from that file. If omitted, `catalogs/names.resolved.toml` is used.
+- `unclassified.toml`, if present, is ignored.
+
+`--theme`, `--shareware`, `--strict-catalog`, and `--names-h` require `--catalog`.
 
 How to load a generated file in EDuke32 and Mapster32 is in [docs/needs-human-check.md](docs/needs-human-check.md). Field layouts and the tile numbers are in [docs/verify.md](docs/verify.md).

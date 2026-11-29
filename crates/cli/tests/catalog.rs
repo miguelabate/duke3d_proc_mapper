@@ -1,0 +1,195 @@
+//! `generate --catalog` validates a catalog and still writes the fixture map.
+
+use std::path::PathBuf;
+use std::process::Command;
+
+fn bin_path() -> String {
+    std::env::var("CARGO_BIN_EXE_duke3d-mapgen")
+        .expect("CARGO_BIN_EXE_duke3d-mapgen should be set for this integration test")
+}
+
+fn catalogs_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../catalogs")
+}
+
+fn run(args: &[&str]) -> std::process::Output {
+    Command::new(bin_path())
+        .args(args)
+        .output()
+        .expect("spawn duke3d-mapgen")
+}
+
+#[test]
+fn generate_with_the_shipped_catalog_matches_the_fixture_golden() {
+    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("catalog_golden.map");
+    let output = Command::new(bin_path())
+        .args(["generate", "--seed", "1", "--rooms", "10", "--catalog"])
+        .arg(catalogs_dir())
+        .arg("--out")
+        .arg(&out)
+        .output()
+        .expect("spawn generate");
+    assert!(
+        output.status.success(),
+        "generate --catalog failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8(output.stderr).expect("stderr is utf-8");
+    assert!(
+        stderr.contains("reviewed"),
+        "unreviewed entries should warn: {stderr}"
+    );
+    assert!(
+        stderr.contains("not applied"),
+        "the note that tiles are not applied should be printed: {stderr}"
+    );
+    let written = std::fs::read(&out).expect("read generated map");
+    let golden = include_bytes!("../../../tests/golden/generate_seed1_rooms10.map");
+    assert_eq!(written, golden.as_slice());
+}
+
+#[test]
+fn strict_catalog_fails_on_the_unreviewed_shipped_catalog() {
+    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("strict_catalog.map");
+    let output = Command::new(bin_path())
+        .args([
+            "generate",
+            "--seed",
+            "1",
+            "--rooms",
+            "2",
+            "--strict-catalog",
+            "--catalog",
+        ])
+        .arg(catalogs_dir())
+        .args(["--out"])
+        .arg(&out)
+        .output()
+        .expect("spawn generate");
+    assert!(
+        !output.status.success(),
+        "strict-catalog should fail while entries are reviewed = false"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("reviewed"), "{stderr}");
+    assert!(stderr.contains("enemies.toml"), "{stderr}");
+    assert!(!out.exists(), "a rejected catalog must not write a map");
+}
+
+#[test]
+fn shareware_on_the_shipped_catalog_fails_clearly() {
+    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("shareware.map");
+    let output = Command::new(bin_path())
+        .args([
+            "generate",
+            "--seed",
+            "1",
+            "--rooms",
+            "2",
+            "--shareware",
+            "--catalog",
+        ])
+        .arg(catalogs_dir())
+        .args(["--out"])
+        .arg(&out)
+        .output()
+        .expect("spawn generate");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("shareware"), "{stderr}");
+    assert!(!out.exists());
+}
+
+#[test]
+fn catalog_flags_without_a_catalog_are_a_usage_error() {
+    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("no_catalog.map");
+    let output = run(&[
+        "generate",
+        "--rooms",
+        "2",
+        "--theme",
+        "fixture",
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--catalog"), "{stderr}");
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains("seed:"),
+        "a usage error should not print a seed"
+    );
+}
+
+#[test]
+fn unknown_field_names_the_catalog_file() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bad_catalog");
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_shipped(&dir);
+    std::fs::write(
+        dir.join("enemies.toml"),
+        "\
+[[enemy]]
+name = \"LIZTROOP\"
+tier = 1
+min_difficulty = 1
+weight = 1
+clearance = 0
+room_types = [\"empty\"]
+not_a_field = 1
+",
+    )
+    .expect("write bad enemies.toml");
+    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bad_catalog.map");
+    let output = Command::new(bin_path())
+        .args(["generate", "--seed", "1", "--rooms", "2", "--catalog"])
+        .arg(&dir)
+        .args(["--out"])
+        .arg(&out)
+        .output()
+        .expect("spawn generate");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("enemies.toml"), "{stderr}");
+    assert!(stderr.contains("not_a_field"), "{stderr}");
+}
+
+#[test]
+fn unclassified_toml_is_ignored() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("with_unclassified");
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_shipped(&dir);
+    std::fs::write(dir.join("unclassified.toml"), "this is not toml { {\n").expect("write junk");
+    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("unclassified.map");
+    let output = Command::new(bin_path())
+        .args(["generate", "--seed", "1", "--rooms", "4", "--catalog"])
+        .arg(&dir)
+        .args(["--out"])
+        .arg(&out)
+        .output()
+        .expect("spawn generate");
+    assert!(
+        output.status.success(),
+        "unclassified.toml must be ignored: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let golden = include_bytes!("../../../tests/golden/generate_seed1_rooms10.map");
+    // Different room count, so only check that a map was written, not the golden.
+    let written = std::fs::read(&out).expect("read map");
+    assert!(!written.is_empty());
+    assert_ne!(written.as_slice(), golden.as_slice());
+}
+
+fn copy_shipped(dest: &std::path::Path) {
+    std::fs::create_dir_all(dest).expect("create temp catalog");
+    for name in [
+        "themes.toml",
+        "enemies.toml",
+        "pickups.toml",
+        "decor.toml",
+        "names.resolved.toml",
+    ] {
+        std::fs::copy(catalogs_dir().join(name), dest.join(name))
+            .unwrap_or_else(|err| panic!("copy {name}: {err}"));
+    }
+}

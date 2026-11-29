@@ -2,12 +2,14 @@
 //!
 //! Milestone 1 exposes `generate-room`. Milestone 2 adds `generate-two-rooms`.
 //! Milestone 3 adds `generate`: a seeded BSP layout of rooms and corridors.
-//! `init-catalog` arrives later. Catalog and config I/O will live here; the
-//! library stays free of that I/O.
+//! Milestone 5 adds optional catalog loading on `generate`. The library parses
+//! the text; this binary reads the files. `init-catalog` is milestone 6.
+
+mod catalog_io;
 
 use std::path::PathBuf;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use rand::RngCore;
 
@@ -51,6 +53,30 @@ enum Command {
         /// Skill level 1-5. Parsed and ignored until enemies exist.
         #[arg(long, value_parser = clap::value_parser!(u8).range(1..=5))]
         difficulty: Option<u8>,
+        /// Catalog directory. If omitted, the map uses the verified fixture
+        /// tiles and `catalogs/` is not read. SPEC.md lists that directory as
+        /// the default; this milestone keeps the fixture as the default so
+        /// existing maps stay byte-identical. See docs/decisions.md.
+        /// Textures from the catalog are validated but not applied yet.
+        #[arg(long)]
+        catalog: Option<PathBuf>,
+        /// Theme name inside the catalog. Requires `--catalog`. Not applied
+        /// to geometry in this milestone.
+        #[arg(long)]
+        theme: Option<String>,
+        /// Keep only catalog entries with `shareware = true`, then require
+        /// the strict catalog rules to still hold. Requires `--catalog`.
+        #[arg(long)]
+        shareware: bool,
+        /// Fail if a catalog entry that would be used is still
+        /// `reviewed = false`. Requires `--catalog`. The default is a warning
+        /// summary on stderr.
+        #[arg(long)]
+        strict_catalog: bool,
+        /// `names.h` used to resolve sprite names. Requires `--catalog`.
+        /// If omitted, `<catalog>/names.resolved.toml` is used when present.
+        #[arg(long)]
+        names_h: Option<PathBuf>,
         /// Output `.map` path. Parent directories are created.
         #[arg(long)]
         out: PathBuf,
@@ -118,14 +144,38 @@ fn main() -> Result<()> {
             loops,
             room_size,
             difficulty: _,
+            catalog,
+            theme,
+            shareware,
+            strict_catalog,
+            names_h,
             out,
         } => {
+            // These flags have nothing to filter until a catalog is loaded.
+            // Reject them before drawing a seed so a usage error is not paired
+            // with a seed that never generated a map.
+            if catalog.is_none()
+                && (theme.is_some() || shareware || strict_catalog || names_h.is_some())
+            {
+                bail!(
+                    "--theme, --shareware, --strict-catalog, and --names-h require --catalog (without --catalog, generate keeps the verified fixture tiles and does not read catalogs/)"
+                );
+            }
             let seed = match seed {
                 Some(seed) => seed,
                 None => entropy_seed()?,
             };
             // Printed even when generation fails, so the run can be repeated.
             println!("seed: {seed}");
+            if let Some(dir) = catalog {
+                catalog_io::load_for_generate(&catalog_io::CatalogRequest {
+                    dir,
+                    theme,
+                    shareware_only: shareware,
+                    require_reviewed: strict_catalog,
+                    names_h,
+                })?;
+            }
             let params =
                 mapgen::GenerateParams::try_new(seed, rooms, loops, room_size.min, room_size.max)?;
             let map = mapgen::generate(&params)?;
