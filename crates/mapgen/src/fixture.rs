@@ -13,3 +13,9 @@ use crate::units::PicNum;
 /// unlike `FLOORSLIME` / `FLOORPLASMA` / `HURTRAIL`, the Duke source consulted
 /// for this milestone does not treat it as a damaging floor or a breakable wall.
 pub const BRICK: PicNum = PicNum::new(626);
+
+/// `NUKEBUTTON` — `names.h` line 96: `#define NUKEBUTTON 142`.
+///
+/// The level-exit switch. Pressing Open on it ends the level when `pal` is 0.
+/// Provenance and the lotag/cstat the shipping maps use are in `docs/verify.md`.
+pub const NUKEBUTTON: PicNum = PicNum::new(142);

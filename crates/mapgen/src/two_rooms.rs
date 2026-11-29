@@ -3,7 +3,8 @@
 //! No RNG. The same function always returns the same bytes. Player 1's start
 //! is the map header, inside the first room, facing +X toward the corridor.
 //! There is no `APLAYER` sprite: Duke inserts that from the header
-//! (`premap.cpp` `G_ResetAllPlayers`).
+//! (`premap.cpp` `G_ResetAllPlayers`). The exit is a nuke button in the far
+//! room, on the wall farthest from the start.
 //!
 //! Layout, in tiles (one tile = 1024 Build units). +X right, +Y down:
 //!
@@ -22,6 +23,7 @@
 //! are the same line walked in opposite directions. Each room wall the
 //! corridor joins is split into left, portal, and right.
 
+use crate::exit::{self, PlaceError};
 use crate::fixture::BRICK;
 use crate::mapfile::{
     Map, PlayerStart, Sector, Wall, CSTAT_WALL_BLOCK, CSTAT_WALL_BLOCK_HITSCAN, EXTRA_NONE,
@@ -65,6 +67,8 @@ pub enum TwoRoomsError {
     #[error(transparent)]
     Split(#[from] SplitError),
     #[error(transparent)]
+    Exit(#[from] PlaceError),
+    #[error(transparent)]
     Validation(#[from] ValidationError),
 }
 
@@ -79,7 +83,7 @@ pub fn two_rooms() -> Result<Map, TwoRoomsError> {
     Ok(map)
 }
 
-fn build_two_rooms() -> Result<Map, SplitError> {
+fn build_two_rooms() -> Result<Map, TwoRoomsError> {
     let x_room_a = 0;
     let x_join_a = ROOM_TILES;
     let x_join_b = ROOM_TILES + CORRIDOR_LENGTH_TILES;
@@ -153,6 +157,22 @@ fn build_two_rooms() -> Result<Map, SplitError> {
     // `CLIPCURBHEIGHT` once the player is past `autostep`; 0 is inside that.
     // See docs/verify.md.
     let start_z = ScaledZ::from_pixels(EDITOR_HALF_HEIGHT_PIXELS - STANDING_OFFSET_PIXELS);
+    let start_xy = (
+        BuildXy::from_tiles(TileCount::new(ROOM_TILES / 2)),
+        BuildXy::from_tiles(TileCount::new(ROOM_TILES / 2)),
+    );
+    // The far room is one corridor away, so it is the farthest room. Mount
+    // the button on that sector's solid wall farthest from the start. The
+    // east wall wins; the doorway on the west side is a portal and is skipped.
+    let exit = exit::place_in_sector(
+        &draft.walls,
+        sector_b.wallptr,
+        sector_b.wallnum,
+        floor_z,
+        FAR_SECTOR,
+        start_xy,
+        (1, 0),
+    )?;
 
     let sectors = vec![
         editor_sector(sector_a, ceiling_z, floor_z),
@@ -164,8 +184,8 @@ fn build_two_rooms() -> Result<Map, SplitError> {
         version: MAP_VERSION,
         start: PlayerStart {
             // Center of the start room, not on a wall and not in the corridor.
-            x: BuildXy::from_tiles(TileCount::new(ROOM_TILES / 2)),
-            y: BuildXy::from_tiles(TileCount::new(ROOM_TILES / 2)),
+            x: start_xy.0,
+            y: start_xy.1,
             z: start_z,
             // 0 faces +X, toward the corridor. buildinf.txt: 0..2048, clockwise from the right.
             angle: BuildAngle::new(0),
@@ -173,7 +193,7 @@ fn build_two_rooms() -> Result<Map, SplitError> {
         },
         sectors,
         walls: draft.walls,
-        sprites: Vec::new(),
+        sprites: vec![exit],
     })
 }
 
@@ -315,7 +335,14 @@ mod tests {
         let map = two_rooms().expect("hand-built corridor must validate");
         assert_eq!(map.sectors.len(), 3);
         assert_eq!(map.walls.len(), 16);
-        assert!(map.sprites.is_empty(), "single-player start is the header");
+        assert_eq!(
+            map.sprites.len(),
+            1,
+            "the exit is a sprite; the start is not"
+        );
+        assert_eq!(map.sprites[0].picnum, crate::fixture::NUKEBUTTON);
+        assert_eq!(map.sprites[0].sectnum, FAR_SECTOR);
+        assert_ne!(map.sprites[0].picnum.get(), 1405, "no APLAYER sprite");
         assert_eq!(map.start.sector, 0);
         assert_eq!(map.start.x.get(), 4096);
         assert_eq!(map.start.y.get(), 4096);
@@ -438,7 +465,13 @@ mod tests {
         assert_eq!(again.write_bytes().unwrap(), bytes);
         let second = two_rooms().unwrap().write_bytes().unwrap();
         assert_eq!(bytes, second);
-        let expected = HEADER_BYTES + 2 + 3 * SECTOR_BYTES + 2 + 16 * WALL_BYTES + 2;
+        let expected = HEADER_BYTES
+            + 2
+            + 3 * SECTOR_BYTES
+            + 2
+            + 16 * WALL_BYTES
+            + 2
+            + crate::mapfile::SPRITE_BYTES;
         assert_eq!(bytes.len(), expected);
     }
 

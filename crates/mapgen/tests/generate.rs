@@ -58,6 +58,12 @@ proptest::proptest! {
         match generate(&params) {
             Ok(map) => {
                 validate(&map).expect("a returned map must pass the validator");
+                let exits = map
+                    .sprites
+                    .iter()
+                    .filter(|sprite| sprite.picnum == mapgen::fixture::NUKEBUTTON)
+                    .count();
+                assert_eq!(exits, 1, "a returned map has one nuke-button exit");
                 let again = generate(&params).expect("same params must succeed again");
                 assert_eq!(
                     map.write_bytes().expect("serialize"),

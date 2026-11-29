@@ -48,6 +48,19 @@ pub const CSTAT_WALL_BLOCK_HITSCAN: u16 = 1 << 6;
 /// An opening must leave this clear: the next sector shows through, not a mask.
 pub const CSTAT_WALL_MASKED: u16 = 1 << 4;
 
+/// `CSTAT_SPRITE_BLOCK` (bit 0) in `buildtypes.h`. `CLIPMASK0`'s sprite mask
+/// is this bit, so a hitscan with that mask stops on the sprite instead of
+/// the wall behind it.
+pub const CSTAT_SPRITE_BLOCK: u16 = 1;
+/// `CSTAT_SPRITE_ALIGNMENT_WALL` (bit 4). The sprite is flat, not a face sprite.
+pub const CSTAT_SPRITE_ALIGNMENT_WALL: u16 = 1 << 4;
+/// `CSTAT_SPRITE_ONE_SIDED` (bit 6). The back of a wall sprite is not drawn.
+pub const CSTAT_SPRITE_ONE_SIDED: u16 = 1 << 6;
+
+/// `MAXSTATUS` in `build.h`. `G_SpawnAllSprites` only calls `A_Spawn` when
+/// `statnum < MAXSTATUS`. A sprite stored at 1024 is not in the world.
+pub const MAX_STATUS: i16 = 1024;
+
 /// Editor default for a new sector or wall `extra` (`build.cpp`: `extra = -1`).
 /// Not a lotag. The game treats wall `extra` as unused until premap sets it.
 pub const EXTRA_NONE: i16 = -1;

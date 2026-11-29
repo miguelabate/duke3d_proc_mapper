@@ -18,9 +18,13 @@
 //!    is narrower than its wall is split with [`portals::split_axis_aligned_wall`]
 //!    into left, portal, and right. Portal partners are the same segment
 //!    reversed, because both loops are clockwise.
-//! 7. The milestone 2 validator must pass before the map is returned. That
-//!    already requires reciprocal portals and every sector reachable from the
-//!    start. There is no exit and no key-before-lock check yet.
+//! 7. The exit is a nuke button in the room farthest from the start on the
+//!    room graph (corridors are not nodes). Ties take the smaller room index.
+//!    The button is mounted on that room's solid wall farthest from the start.
+//! 8. The validator must pass before the map is returned. That requires
+//!    reciprocal portals, every sector reachable from the start, a usable
+//!    exit, and start-to-exit reachability. There is no key-before-lock check
+//!    yet, and a failed layout is still a clean error (no derived-seed retry).
 //!
 //! Randomness is a `ChaCha8Rng` seeded from [`GenerateParams::seed`]. Draws
 //! happen only while splitting, placing rooms, and shuffling loop candidates.
@@ -32,6 +36,7 @@ use rand::Rng;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
+use crate::exit;
 use crate::fixture::BRICK;
 use crate::mapfile::{
     Map, PlayerStart, Sector, Wall, CSTAT_WALL_BLOCK, CSTAT_WALL_BLOCK_HITSCAN, EXTRA_NONE,
@@ -1077,6 +1082,25 @@ fn emit_map(layout: &Layout) -> Result<Map, GenerateError> {
     // milestone 8 (`docs/decisions.md`).
     let start_z = ScaledZ::from_pixels(EDITOR_HALF_HEIGHT_PIXELS - STANDING_OFFSET_PIXELS);
     let start_room = &layout.rooms[layout.start];
+    let start_x = scale_tile(start_room.rect.x + start_room.rect.w / 2)?;
+    let start_y = scale_tile(start_room.rect.y + start_room.rect.h / 2)?;
+    // Room graph, not the portal graph. A corridor is a sector between rooms,
+    // so portal distance would rank a jogged corridor as farther than a
+    // straight one and could pick a corridor as the "farthest sector". The
+    // exit belongs in a room. `farthest_room` breaks ties by the smaller index.
+    let exit_room = exit::farthest_room(layout.rooms.len(), &layout.edges, layout.start);
+    let exit_sector = room_sector(layout.start, layout.rooms.len(), exit_room);
+    let range = &ranges[exit_sector as usize];
+    let exit_sprite = exit::place_in_sector(
+        &walls,
+        range.wallptr,
+        range.wallnum,
+        floor_z,
+        exit_sector,
+        (start_x, start_y),
+        (1, 0),
+    )
+    .map_err(|err| GenerateError::Internal(err.to_string()))?;
     let sectors = ranges
         .iter()
         .map(|range| editor_sector(range, ceiling_z, floor_z))
@@ -1085,8 +1109,8 @@ fn emit_map(layout: &Layout) -> Result<Map, GenerateError> {
     Ok(Map {
         version: MAP_VERSION,
         start: PlayerStart {
-            x: scale_tile(start_room.rect.x + start_room.rect.w / 2)?,
-            y: scale_tile(start_room.rect.y + start_room.rect.h / 2)?,
+            x: start_x,
+            y: start_y,
             z: start_z,
             // 0 faces +X. buildinf.txt: 0..2048, clockwise from the right.
             angle: BuildAngle::new(0),
@@ -1094,8 +1118,29 @@ fn emit_map(layout: &Layout) -> Result<Map, GenerateError> {
         },
         sectors,
         walls,
-        sprites: Vec::new(),
+        sprites: vec![exit_sprite],
     })
+}
+
+/// Sector index of a room, matching the order [`emit_map`] writes sectors.
+///
+/// The start room is sector 0. Other rooms follow in index order. Corridors
+/// come after every room, so a room's sector index is not shifted by them.
+fn room_sector(start: usize, room_count: usize, room: usize) -> i16 {
+    if room == start {
+        return 0;
+    }
+    let mut sector = 1i16;
+    for index in 0..room_count {
+        if index == start {
+            continue;
+        }
+        if index == room {
+            return sector;
+        }
+        sector += 1;
+    }
+    0
 }
 
 fn editor_sector(range: &SectorRange, ceiling_z: ScaledZ, floor_z: ScaledZ) -> Sector {
@@ -1761,9 +1806,29 @@ mod tests {
     }
 
     #[test]
+    fn the_exit_is_in_the_farthest_room_on_the_room_graph() {
+        let layout = layout_of(1, 10, 2);
+        let exit_room = exit::farthest_room(layout.rooms.len(), &layout.edges, layout.start);
+        let map = generate(&params(1, 10, 2, 6, 10)).expect("seed 1");
+        let expected = room_sector(layout.start, layout.rooms.len(), exit_room);
+        assert_eq!(map.sprites[0].sectnum, expected);
+        // The start room is sector 0. Ten rooms have somewhere farther to go.
+        assert_ne!(expected, 0);
+        assert!(
+            exit::field_defect(&map.sprites[0], map.sectors[expected as usize].floor_z).is_none()
+        );
+    }
+
+    #[test]
     fn generated_maps_keep_milestone_2_portal_rules() {
         let map = generate(&params(1, 8, 1, 6, 10)).expect("seed 1");
-        assert!(map.sprites.is_empty(), "single-player start is the header");
+        assert_eq!(
+            map.sprites.len(),
+            1,
+            "the exit is a sprite; the start is not"
+        );
+        assert_eq!(map.sprites[0].picnum, crate::fixture::NUKEBUTTON);
+        assert_ne!(map.sprites[0].picnum.get(), 1405, "no APLAYER sprite");
         assert_eq!(map.start.sector, 0);
         assert_eq!(map.start.angle.get(), 0);
         assert_eq!(map.start.z, ScaledZ::from_pixels(-8));
