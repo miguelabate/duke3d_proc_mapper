@@ -52,3 +52,51 @@ Checklist:
 - [ ] Sector lotag and hitag are 0. Wall lotag and hitag are 0.
 - [ ] Wall, floor, and ceiling picnum are 626 (`BRICK` in `names.h`). In the tile selector, confirm that tile looks like a surface and not a garbage sprite. If it looks wrong, record the tile that should replace it; do not guess a replacement in code.
 - [ ] `overpicnum` 0 on the walls is the unused masked texture, not a missing wall texture. Confirm the walls still draw.
+
+## Two rooms and a corridor (milestone 2)
+
+Same GRP folder and the same `-j` rule as above. Do not use `-g`. There is no seed.
+
+### Generate
+
+From the repo root:
+
+```sh
+cargo run -p cli -- generate-two-rooms --out out/two_rooms.map
+```
+
+That writes a version 7 map: sector 0 is an 8-tile start room, sector 1 is a 4-tile by 2-tile corridor, sector 2 is the far 8-tile room. No sprites. The header start is the center of sector 0, angle 0, facing the corridor. `out/` is git-ignored.
+
+### Load in EDuke32
+
+```sh
+/home/miguel/code/duke3d_proc_mapper/vendor-ref/eduke32/eduke32 \
+  -j /home/miguel/games/duke3d \
+  -map /home/miguel/code/duke3d_proc_mapper/out/two_rooms.map
+```
+
+Checklist:
+
+- [ ] The process starts and loads the map (no "invalid version" / "bad player start point").
+- [ ] The view starts in the first room, standing, facing the doorway, not in the void.
+- [ ] Walking through the doorway enters the corridor, and walking on enters the far room. Coming back works too.
+- [ ] The corridor walls block movement. The player is not pushed out at the doorway.
+- [ ] No see-through walls: solid walls do not show the void, and the doorway is an opening into the next sector, not a masked hole.
+- [ ] The floor does not damage the player. Ceiling height matches the milestone 1 room (64 pixels). Note if a jump hits it.
+
+### Open in Mapster32
+
+```sh
+/home/miguel/code/duke3d_proc_mapper/vendor-ref/eduke32/mapster32 \
+  -j /home/miguel/games/duke3d \
+  /home/miguel/code/duke3d_proc_mapper/out/two_rooms.map
+```
+
+Checklist:
+
+- [ ] The map opens with no corruption dialog.
+- [ ] 2D view shows two rectangles and a corridor between them. Each room wall at the join is three segments (left, portal, right). The corridor is four walls.
+- [ ] Red walls are only the two doorway pairs (four walls). No unexpected red walls. Solid walls are white, not red.
+- [ ] The player start arrow is in the middle of the first room, facing +X (angle 0), toward the corridor.
+- [ ] Sector and wall lotag and hitag are 0. No sprites.
+- [ ] Wall, floor, and ceiling picnum are 626 (`BRICK`). If that tile looks wrong, record a replacement; do not guess one in code.

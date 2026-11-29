@@ -44,6 +44,9 @@ pub const HEADER_BYTES: usize = 20;
 pub const CSTAT_WALL_BLOCK: u16 = 1;
 /// `CSTAT_WALL_BLOCK_HITSCAN` (bit 6). Blocks shots.
 pub const CSTAT_WALL_BLOCK_HITSCAN: u16 = 1 << 6;
+/// `CSTAT_WALL_MASKED` (bit 4). Draws `overpicnum` as a see-through mask.
+/// An opening must leave this clear: the next sector shows through, not a mask.
+pub const CSTAT_WALL_MASKED: u16 = 1 << 4;
 
 /// Editor default for a new sector or wall `extra` (`build.cpp`: `extra = -1`).
 /// Not a lotag. The game treats wall `extra` as unused until premap sets it.
@@ -174,8 +177,8 @@ pub struct Sprite {
 /// A version 7 map: header, then sectors, walls, and sprites.
 ///
 /// The writer is a serializer. It checks classic limits and the version, and
-/// it does not run the gameplay validator. [`crate::room::single_room`] is the
-/// milestone 1 entry point that validates before returning a map.
+/// it does not run the gameplay validator. [`crate::room::single_room`] and
+/// [`crate::two_rooms::two_rooms`] validate before returning a map.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Map {
     pub version: i32,

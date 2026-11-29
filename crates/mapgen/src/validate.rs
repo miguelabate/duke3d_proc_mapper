@@ -1,11 +1,17 @@
-//! Milestone 1 validator.
+//! Incremental validator.
 //!
 //! SPEC.md section 8: a map is returned only if it passes the checks enabled
-//! for the current milestone. Milestone 1 enables structural checks (closed
-//! loops, reciprocal portals, limits, winding) and a consistent header start
-//! (sector index in range, start xy inside that sector, start z between the
-//! floor and the ceiling). Sprite-in-polygon, reachability, and key-before-lock
-//! are later milestones. Do not weaken a check once it is enabled.
+//! for the current milestone. Do not weaken a check once it is enabled.
+//!
+//! Milestone 1: closed loops, reciprocal portals, limits, winding, and a
+//! consistent header start (sector index in range, start xy inside that
+//! sector, start z between the floor and the ceiling).
+//!
+//! Milestone 2 keeps those checks and adds portal-graph reachability: every
+//! sector must be reachable from the start sector by walking `nextsector`.
+//! That is how both rooms of the corridor map are required to be reachable.
+//! It is not the milestone 4 "start reaches the exit" check (there is no exit
+//! yet) and it is not key-before-lock (milestone 8).
 //!
 //! Struct sizes are asserted by the mapfile tests; this function checks the
 //! counts and the geometry those bytes describe.
@@ -83,6 +89,8 @@ pub enum ValidationError {
     },
     #[error("start position ({x}, {y}) is outside sector {sector}")]
     StartOutside { x: i32, y: i32, sector: usize },
+    #[error("sector {sector} is not reachable from start sector {start} through portals")]
+    Unreachable { sector: usize, start: i16 },
     #[error("picnum {picnum} on {what} is outside 0..{max_tiles}")]
     PicNumOutOfRange {
         what: &'static str,
@@ -154,6 +162,9 @@ pub fn validate(map: &Map) -> Result<(), ValidationError> {
     }
     portals::check_portals(&map.walls, &ranges)?;
     check_start(map)?;
+    // After portals and the start sector are known to be consistent. A sector
+    // with no `nextsector` link back to the start cannot be walked into.
+    check_reachable(map)?;
     Ok(())
 }
 
@@ -292,6 +303,47 @@ fn check_start(map: &Map) -> Result<(), ValidationError> {
             x: map.start.x.get(),
             y: map.start.y.get(),
             sector: sector_index,
+        });
+    }
+    Ok(())
+}
+
+/// Every sector is reachable from the header start by crossing portals.
+///
+/// The graph edge is a wall whose `nextsector` is set. `check_portals` has
+/// already required that link to be reciprocal and to share endpoints, so a
+/// visited sector can actually be entered from the previous one. Sectors are
+/// visited in index order of discovery via a queue; the first missing index
+/// is the error, so the message does not depend on `HashMap` order.
+fn check_reachable(map: &Map) -> Result<(), ValidationError> {
+    let sector_count = map.sectors.len();
+    let start = map.start.sector as usize;
+    let mut seen = vec![false; sector_count];
+    let mut queue = std::collections::VecDeque::new();
+    seen[start] = true;
+    queue.push_back(start);
+
+    while let Some(sector_index) = queue.pop_front() {
+        let sector = &map.sectors[sector_index];
+        let begin = sector.wallptr as usize;
+        let end = begin + sector.wallnum as usize;
+        for wall in &map.walls[begin..end] {
+            if wall.nextsector < 0 {
+                continue;
+            }
+            let next = wall.nextsector as usize;
+            if next >= sector_count || seen[next] {
+                continue;
+            }
+            seen[next] = true;
+            queue.push_back(next);
+        }
+    }
+
+    if let Some(sector) = seen.iter().position(|visited| !visited) {
+        return Err(ValidationError::Unreachable {
+            sector,
+            start: map.start.sector,
         });
     }
     Ok(())
@@ -456,6 +508,64 @@ mod tests {
         assert!(matches!(
             validate(&map),
             Err(ValidationError::StartZ { .. })
+        ));
+    }
+
+    /// Two squares sharing the edge x=10. The shared walls are a reciprocal
+    /// portal, so both sectors are reachable from a start in sector 0.
+    fn two_squares(linked: bool) -> Map {
+        // Wall 1 (sector 0's right side) pairs with wall 4 (sector 1's left side).
+        let (next_a, sector_a, next_b, sector_b) = if linked {
+            (4, 1, 1, 0)
+        } else {
+            (-1, -1, -1, -1)
+        };
+        let mut right = wall(10, 0, 2);
+        right.nextwall = next_a;
+        right.nextsector = sector_a;
+        // point2 is the next wall in sector 1 (index 5), not this wall.
+        let mut back = wall(10, 10, 5);
+        back.nextwall = next_b;
+        back.nextsector = sector_b;
+        let mut far = sector(4);
+        far.wallptr = 4;
+        Map {
+            version: MAP_VERSION,
+            start: PlayerStart {
+                x: BuildXy::new(5),
+                y: BuildXy::new(5),
+                z: ScaledZ::new(0),
+                angle: BuildAngle::canonical(0).unwrap(),
+                sector: 0,
+            },
+            sectors: vec![sector(4), far],
+            walls: vec![
+                wall(0, 0, 1),
+                right,
+                wall(10, 10, 3),
+                wall(0, 10, 0),
+                back,
+                wall(10, 0, 6),
+                wall(20, 0, 7),
+                wall(20, 10, 4),
+            ],
+            sprites: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_portal_makes_the_second_sector_reachable() {
+        assert!(validate(&two_squares(true)).is_ok());
+    }
+
+    #[test]
+    fn a_sector_with_no_portal_from_the_start_fails() {
+        assert!(matches!(
+            validate(&two_squares(false)),
+            Err(ValidationError::Unreachable {
+                sector: 1,
+                start: 0
+            })
         ));
     }
 }
