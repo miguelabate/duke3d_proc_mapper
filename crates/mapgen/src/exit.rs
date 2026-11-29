@@ -9,8 +9,9 @@
 //!
 //! Placement is deterministic. No RNG is drawn here. The caller picks the
 //! sector (the farthest room). This module picks the solid wall of that
-//! sector whose midpoint is farthest from the start, and insets the sprite
-//! so it is in the sector and not on the wall segment.
+//! sector whose midpoint is farthest from the start, and sits the sprite
+//! one unit in front of that wall so it is in the sector and not on the
+//! segment (Mapster32's wall-ornament nudge).
 
 use crate::fixture::NUKEBUTTON;
 use crate::mapfile::{
@@ -57,12 +58,21 @@ pub const EXIT_ABOVE_FLOOR_PIXELS: i32 = 8;
 
 /// How far, in Build x/y units, the sprite sits in front of the wall.
 ///
-/// A point on the segment is inside the sector (`inside()`) and also the wall.
-/// The validator rejects the wall case, so the sprite is inset. 128 is less
-/// than Duke's `clipdist` of 164, so the player stops at the blocking wall
-/// before walking through the sprite, and far inside `neartag`'s range of 1280
-/// once they are standing at that wall.
-pub const EXIT_WALL_INSET: i32 = 128;
+/// Official maps put a pal-0 nuke button at distance 0 or 1. Mapster32's
+/// `correct_ornamented_sprite` (`build.cpp`) places a wall-aligned ornament
+/// at the hitscan point, then if `inside()` is not 1, nudges it one unit
+/// along the inward normal (`x -= ksgn(dy)`, `y += ksgn(dx)`). `inside()`
+/// only short-circuits on a wall *vertex* (`EXACTLY_ON_WALL_POINT`); a
+/// midpoint on a horizontal edge of a rectangular sector is not inside, so
+/// that nudge is required there.
+///
+/// Distance 0 sits on the segment. The validator rejects that, and a sprite
+/// on the wall line can z-fight. 1 unit is the editor nudge, stays inside
+/// the sector, and is visually flush (a tile is 1024 units). `neartag`'s
+/// range is 1280 and Duke's `clipdist` is 164, so Open still reaches it.
+/// `P_FindWall` still hits the wall behind the button because the sprite
+/// does not set `CSTAT_SPRITE_BLOCK`.
+pub const EXIT_WALL_INSET: i32 = 1;
 
 /// Why a sector could not take an exit button.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -175,8 +185,8 @@ pub fn field_defect(sprite: &Sprite, floor_z: ScaledZ) -> Option<&'static str> {
 /// surface to mount on. Among solid walls, the winner is the greatest squared
 /// distance from `from` to the wall midpoint. A tie prefers the wall most in
 /// front of `facing` (the start angle, as a unit step), then the smallest
-/// wall index. The sprite is the midpoint moved `EXIT_WALL_INSET` along the
-/// inward normal of a clockwise wall.
+/// wall index. The sprite is the midpoint moved one unit (`EXIT_WALL_INSET`)
+/// along the inward normal of a clockwise wall, matching Mapster32's nudge.
 ///
 /// `facing` is an axis step such as `(1, 0)` for angle 0. It is only a
 /// tie-break, so its length does not have to be 1, but it must not be zero
@@ -393,6 +403,8 @@ mod tests {
         .expect("square has solid walls");
         // East midpoint is (10, 5). Inward normal is -X, so the inset moves
         // left and the sprite faces west (1024), toward the player.
+        // 1 unit is flush (Mapster32's nudge). 128 floated in playtest.
+        assert_eq!(EXIT_WALL_INSET, 1);
         assert_eq!(sprite.x.get(), 10 - EXIT_WALL_INSET);
         assert_eq!(sprite.y.get(), 5);
         assert_eq!(sprite.ang, 1024);

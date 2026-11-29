@@ -89,7 +89,8 @@ pub fn signed_area(points: &[(BuildXy, BuildXy)]) -> i64 {
 ///
 /// `point_in_polygon` counts that point as inside, matching `inside()`. The
 /// validator still rejects it for a sprite: a point on the segment is the wall
-/// itself, and a switch has to sit in front of the wall. See `docs/verify.md`.
+/// itself. Wall-aligned switches sit one unit in front, not on the line.
+/// See `docs/verify.md`.
 pub fn point_on_boundary(x: BuildXy, y: BuildXy, points: &[(BuildXy, BuildXy)]) -> bool {
     let n = points.len();
     if n < 2 {

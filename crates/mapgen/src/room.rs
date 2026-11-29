@@ -193,7 +193,7 @@ mod tests {
         );
         assert_eq!(map.sprites[0].picnum, crate::fixture::NUKEBUTTON);
         assert_ne!(map.sprites[0].picnum.get(), 1405, "no APLAYER sprite");
-        // East wall, inset 128, facing back into the room. The player at the
+        // East wall, inset 1, facing back into the room. The player at the
         // origin is looking at it (angle 0).
         assert_eq!(map.sprites[0].x.get(), 4096 - crate::exit::EXIT_WALL_INSET);
         assert_eq!(map.sprites[0].y.get(), 0);

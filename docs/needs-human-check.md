@@ -160,7 +160,7 @@ Checklist, for the same three maps:
 
 Same GRP folder and the same `-j` rule as above. Do not use `-g`. The hand-built maps have no seed. The seeded maps print `seed: ...`.
 
-The exit is a wall-mounted nuke button (picnum 142, `lotag` -1, `pal` 0). It is 8 editor pixels above the floor and 128 Build units in front of a solid wall. Press Open (the use key; `gamefunc_Open` sets `SK_OPEN` in `player.cpp`) while standing in front of it and looking at it. If nothing happens, check the Open binding in the game; do not guess a different sprite.
+The exit is a wall-mounted nuke button (picnum 142, `lotag` -1, `pal` 0). It is 8 editor pixels above the floor and 1 Build unit in front of a solid wall (flush, matching Mapster32's wall-sprite nudge). Press Open (the use key; `gamefunc_Open` sets `SK_OPEN` in `player.cpp`) while standing in front of it and looking at it. If nothing happens, check the Open binding in the game; do not guess a different sprite.
 
 ### Generate
 
@@ -173,7 +173,7 @@ cargo run -p cli -- generate --seed 1 --rooms 10 --difficulty 3 --out out/m4_see
 cargo run -p cli -- generate --seed 1 --rooms 10 --loops 2 --out out/m4_seed1_loops.map
 ```
 
-`generate-room` puts the button on the east wall of the only room, which is the wall the start faces (angle 0). `generate-two-rooms` puts it on the far wall of the second room (sector 2), at about (20352, 4096). The seeded maps put it in the farthest room. For seed 1, ten rooms, that sprite is in sector 9, facing north (angle 1536), at about (35840, 38784), with or without `--loops 2`.
+`generate-room` puts the button on the east wall of the only room, which is the wall the start faces (angle 0). `generate-two-rooms` puts it on the far wall of the second room (sector 2), at about (20479, 4096). The seeded maps put it in the farthest room. For seed 1, ten rooms, that sprite is in sector 9, facing north (angle 1536), at about (35840, 38911), with or without `--loops 2`.
 
 ### Load in EDuke32
 
