@@ -1,0 +1,1907 @@
+//! BSP room placement and corridor generation (milestone 3).
+//!
+//! Mike chose BSP over a grid packer (`docs/decisions.md`). The flow is:
+//!
+//! 1. Size one square that can hold the requested rooms and still sit inside
+//!    the ±65536 coordinate bound.
+//! 2. Split that square recursively until there is one leaf per room. A split
+//!    is kept only when both children can hold the room counts assigned to them.
+//! 3. Place one axis-aligned rectangle in each leaf, inset by a margin so
+//!    neighboring rooms do not touch.
+//! 4. Walk the BSP. Each internal node connects one room from the low child to
+//!    one room from the high child. That is a spanning tree: `rooms - 1`
+//!    corridors, every room reachable, no cycle yet.
+//! 5. Add `--loops` extra connections. The count is an integer, not the
+//!    fraction in SPEC.md section 6. If that many non-overlapping corridors
+//!    cannot be routed, generation fails instead of quietly adding fewer.
+//! 6. Emit each room and each corridor rectangle as a sector. A doorway that
+//!    is narrower than its wall is split with [`portals::split_axis_aligned_wall`]
+//!    into left, portal, and right. Portal partners are the same segment
+//!    reversed, because both loops are clockwise.
+//! 7. The milestone 2 validator must pass before the map is returned. That
+//!    already requires reciprocal portals and every sector reachable from the
+//!    start. There is no exit and no key-before-lock check yet.
+//!
+//! Randomness is a `ChaCha8Rng` seeded from [`GenerateParams::seed`]. Draws
+//! happen only while splitting, placing rooms, and shuffling loop candidates.
+//! The spanning-tree pairing does not draw: given the rooms, the tree is fixed.
+//! No `thread_rng`, and no `HashMap` iteration.
+
+use rand::seq::SliceRandom;
+use rand::Rng;
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
+
+use crate::fixture::BRICK;
+use crate::mapfile::{
+    Map, PlayerStart, Sector, Wall, CSTAT_WALL_BLOCK, CSTAT_WALL_BLOCK_HITSCAN, EXTRA_NONE,
+    MAP_VERSION,
+};
+use crate::params::{GenerateError, GenerateParams};
+use crate::portals::{self, NO_SECTOR, NO_WALL};
+use crate::room::{self, EDITOR_HALF_HEIGHT_PIXELS, EDITOR_YREPEAT, STANDING_OFFSET_PIXELS};
+use crate::units::{BuildAngle, BuildXy, PicNum, ScaledZ, TILE_XY};
+use crate::validate;
+
+/// Doorway and corridor width, in tiles.
+///
+/// Milestone 2 verified that 2 tiles (2048 Build units) is wider than Duke's
+/// `clipdist` of 164 (`premap.cpp` `P_ResetExtents`). See `docs/verify.md`.
+const DOOR_TILES: i32 = 2;
+
+/// Tiles of solid wall kept on each side of a doorway.
+///
+/// [`portals::split_axis_aligned_wall`] rejects a portal that touches either
+/// end of the wall, because that would drop the left or right piece. One tile
+/// is the smallest shoulder that still leaves three positive lengths.
+const SHOULDER_TILES: i32 = 1;
+
+/// Inset of a room from every edge of its BSP leaf, in tiles.
+///
+/// This is the spacing margin from SPEC.md section 4. It is also the corridor
+/// width, so the strip along a split (the gutter) can hold one corridor
+/// without entering a room. Two rooms whose partitions share an edge, and
+/// whose own projections overlap, are at least `2 * MARGIN_TILES` apart.
+/// Rooms that only pass each other on a diagonal can be closer; they still
+/// cannot overlap or share an edge, because each is inset from its own leaf.
+const MARGIN_TILES: i32 = DOOR_TILES;
+
+/// Inclusive x/y limit for generated walls, in Build units.
+///
+/// SPEC.md section 3 says about ±65536. Mapster32 clamps `editorgridextent` to
+/// at least 65536 (`source/build/src/config.cpp`), and the 2D grid loop runs
+/// to that value inclusive (`source/build/src/2d.cpp`). Staying inside it means
+/// a generated map fits the editor grid without a config change. The hard cap
+/// `BXY_MAX` is 524288; we do not use that extra range. See `docs/verify.md`.
+const COORD_LIMIT: i32 = 65536;
+
+/// `cstat` of an opening. Bit 0 would make `clipmove` treat the red wall as
+/// solid; bit 4 would draw `overpicnum` as a mask. 0 is the editor's new-wall
+/// default and the value Mapster32 paints red. Milestone 2, `docs/verify.md`.
+const OPENING_CSTAT: u16 = 0;
+
+/// Build a validated map. Same params always return the same bytes.
+pub fn generate(params: &GenerateParams) -> Result<Map, GenerateError> {
+    params.check()?;
+    // `seed_from_u64` is the only place the seed enters. Later draws read this
+    // generator and nothing else.
+    let mut rng = ChaCha8Rng::seed_from_u64(params.seed);
+    let layout = build_layout(params, &mut rng)?;
+    let map = emit_map(&layout)?;
+    validate::validate(&map)?;
+    Ok(map)
+}
+
+fn build_layout(params: &GenerateParams, rng: &mut ChaCha8Rng) -> Result<Layout, GenerateError> {
+    let (root, min_part) = root_square(params)?;
+    let room_min =
+        i32::try_from(params.room_size_min).map_err(|_| GenerateError::RoomSizeOverflow {
+            which: "min",
+            value: params.room_size_min,
+        })?;
+    let room_max =
+        i32::try_from(params.room_size_max).map_err(|_| GenerateError::RoomSizeOverflow {
+            which: "max",
+            value: params.room_size_max,
+        })?;
+    let mut rooms = Vec::new();
+    let tree = build_node(
+        root,
+        params.rooms,
+        min_part,
+        room_min,
+        room_max,
+        &mut rooms,
+        rng,
+    )?;
+    let mut layout = Layout {
+        rooms,
+        corridors: Vec::new(),
+        edges: Vec::new(),
+        splits: Vec::new(),
+        start: 0,
+        next_portal: 0,
+    };
+    // Tree first, then loops. A loop corridor must not occupy a tile the tree
+    // already claimed, so the tree is committed before any extra edge is tried.
+    connect_tree(&mut layout, &tree)?;
+    check_tree(&layout)?;
+    place_loops(&mut layout, params.loops, rng)?;
+    layout.start = choose_start(&layout.rooms);
+    Ok(layout)
+}
+
+/// Smallest square whose leaf capacity is at least `rooms`.
+///
+/// Capacity of a `side × side` square, with leaves at least `min_part` on both
+/// axes, is `ceil(sqrt(rooms))^2`, which is at least `rooms`. The square starts
+/// at the origin and grows toward +X/+Y, matching the milestone 2 map.
+fn root_square(params: &GenerateParams) -> Result<(TileRect, i32), GenerateError> {
+    let room_min =
+        i32::try_from(params.room_size_min).map_err(|_| GenerateError::RoomSizeOverflow {
+            which: "min",
+            value: params.room_size_min,
+        })?;
+    let min_part = room_min + 2 * MARGIN_TILES;
+    let n_side = ceil_sqrt(params.rooms);
+    let side = n_side
+        .checked_mul(min_part)
+        .ok_or_else(|| GenerateError::Internal("partition side overflowed i32".to_string()))?;
+    let extent = side
+        .checked_mul(TILE_XY)
+        .ok_or_else(|| GenerateError::Internal("root extent overflowed i32".to_string()))?;
+    if extent > COORD_LIMIT {
+        return Err(GenerateError::CoordinateBound {
+            rooms: params.rooms,
+            room_min: params.room_size_min,
+            side,
+            extent,
+            bound: COORD_LIMIT,
+        });
+    }
+    if capacity(
+        TileRect {
+            x: 0,
+            y: 0,
+            w: side,
+            h: side,
+        },
+        min_part,
+    ) < params.rooms
+    {
+        return Err(GenerateError::CannotPartition {
+            rooms: params.rooms,
+        });
+    }
+    Ok((
+        TileRect {
+            x: 0,
+            y: 0,
+            w: side,
+            h: side,
+        },
+        min_part,
+    ))
+}
+
+fn ceil_sqrt(n: u32) -> i32 {
+    let mut side = 1i32;
+    while (side as u32).saturating_mul(side as u32) < n {
+        side += 1;
+    }
+    side
+}
+
+/// How many `min_part` leaves a rectangle can be carved into.
+///
+/// Each leaf needs both sides at least `min_part`, and leaves do not overlap,
+/// so the count cannot exceed `floor(w / min_part) * floor(h / min_part)`.
+/// Splitting on multiples of `min_part` achieves that count, which is why a
+/// child that passes this check can actually be partitioned.
+fn capacity(rect: TileRect, min_part: i32) -> u32 {
+    if min_part <= 0 || rect.w < min_part || rect.h < min_part {
+        return 0;
+    }
+    let nx = (rect.w / min_part) as u32;
+    let ny = (rect.h / min_part) as u32;
+    nx.saturating_mul(ny)
+}
+
+fn build_node(
+    partition: TileRect,
+    count: u32,
+    min_part: i32,
+    room_min: i32,
+    room_max: i32,
+    rooms: &mut Vec<Room>,
+    rng: &mut ChaCha8Rng,
+) -> Result<Node, GenerateError> {
+    if count == 1 {
+        let rect = place_room(partition, room_min, room_max, rng)?;
+        let room = rooms.len();
+        rooms.push(Room {
+            rect,
+            partition,
+            doors: no_openings(),
+        });
+        return Ok(Node::Leaf { room });
+    }
+    // The split consumes RNG before either child does, so the stream order is
+    // "this split, then the whole low subtree, then the whole high subtree".
+    let choice = choose_split(partition, count, min_part, rng)?;
+    let (low, high) = divide(partition, choice.vertical, choice.at);
+    let left = build_node(
+        low,
+        choice.left_count,
+        min_part,
+        room_min,
+        room_max,
+        rooms,
+        rng,
+    )?;
+    let right = build_node(
+        high,
+        count - choice.left_count,
+        min_part,
+        room_min,
+        room_max,
+        rooms,
+        rng,
+    )?;
+    Ok(Node::Branch {
+        rect: partition,
+        split_vertical: choice.vertical,
+        split_at: choice.at,
+        left: Box::new(left),
+        right: Box::new(right),
+    })
+}
+
+struct SplitChoice {
+    vertical: bool,
+    at: i32,
+    left_count: u32,
+}
+
+fn choose_split(
+    rect: TileRect,
+    count: u32,
+    min_part: i32,
+    rng: &mut ChaCha8Rng,
+) -> Result<SplitChoice, GenerateError> {
+    // Longer axis first, so partitions stay closer to square. A square draws
+    // one coin flip; that is the only axis randomness.
+    let prefer_vertical = if rect.w == rect.h {
+        rng.gen_range(0..2) == 0
+    } else {
+        rect.w > rect.h
+    };
+    let axes = if prefer_vertical {
+        [true, false]
+    } else {
+        [false, true]
+    };
+    for vertical in axes {
+        let options = feasible_splits(rect, count, min_part, vertical);
+        if options.is_empty() {
+            continue;
+        }
+        let offset = options[rng.gen_range(0..options.len())];
+        let at = if vertical {
+            rect.x + offset
+        } else {
+            rect.y + offset
+        };
+        let (low, high) = divide(rect, vertical, at);
+        let left_count = choose_left_count(low, high, count, min_part, rng)?;
+        return Ok(SplitChoice {
+            vertical,
+            at,
+            left_count,
+        });
+    }
+    Err(GenerateError::CannotPartition { rooms: count })
+}
+
+fn feasible_splits(rect: TileRect, count: u32, min_part: i32, vertical: bool) -> Vec<i32> {
+    let length = if vertical { rect.w } else { rect.h };
+    if length < 2 * min_part {
+        return Vec::new();
+    }
+    let mut offsets = Vec::new();
+    for offset in min_part..=length - min_part {
+        let at = if vertical {
+            rect.x + offset
+        } else {
+            rect.y + offset
+        };
+        let (low, high) = divide(rect, vertical, at);
+        if can_share(low, high, count, min_part) {
+            offsets.push(offset);
+        }
+    }
+    offsets
+}
+
+fn can_share(low: TileRect, high: TileRect, count: u32, min_part: i32) -> bool {
+    let low_cap = capacity(low, min_part);
+    let high_cap = capacity(high, min_part);
+    if low_cap < 1 || high_cap < 1 {
+        return false;
+    }
+    let left_min = 1u32.max(count.saturating_sub(high_cap));
+    let left_max = (count - 1).min(low_cap);
+    left_min <= left_max
+}
+
+fn choose_left_count(
+    low: TileRect,
+    high: TileRect,
+    count: u32,
+    min_part: i32,
+    rng: &mut ChaCha8Rng,
+) -> Result<u32, GenerateError> {
+    let low_cap = capacity(low, min_part);
+    let high_cap = capacity(high, min_part);
+    let left_min = 1u32.max(count.saturating_sub(high_cap));
+    let left_max = (count - 1).min(low_cap);
+    if left_min > left_max {
+        return Err(GenerateError::CannotPartition { rooms: count });
+    }
+    Ok(rng.gen_range(left_min..=left_max))
+}
+
+fn divide(rect: TileRect, vertical: bool, at: i32) -> (TileRect, TileRect) {
+    if vertical {
+        let low = TileRect {
+            x: rect.x,
+            y: rect.y,
+            w: at - rect.x,
+            h: rect.h,
+        };
+        let high = TileRect {
+            x: at,
+            y: rect.y,
+            w: rect.right() - at,
+            h: rect.h,
+        };
+        (low, high)
+    } else {
+        let low = TileRect {
+            x: rect.x,
+            y: rect.y,
+            w: rect.w,
+            h: at - rect.y,
+        };
+        let high = TileRect {
+            x: rect.x,
+            y: at,
+            w: rect.w,
+            h: rect.bottom() - at,
+        };
+        (low, high)
+    }
+}
+
+fn place_room(
+    partition: TileRect,
+    room_min: i32,
+    room_max: i32,
+    rng: &mut ChaCha8Rng,
+) -> Result<TileRect, GenerateError> {
+    let avail_w = partition.w - 2 * MARGIN_TILES;
+    let avail_h = partition.h - 2 * MARGIN_TILES;
+    if avail_w < room_min || avail_h < room_min {
+        return Err(GenerateError::Internal(
+            "leaf is smaller than the minimum room plus margins".to_string(),
+        ));
+    }
+    // `room_max` is a cap. A small leaf clamps the room rather than failing:
+    // the caller asked for a maximum, not a promise that every room hits it.
+    let max_w = avail_w.min(room_max);
+    let max_h = avail_h.min(room_max);
+    let w = rng.gen_range(room_min..=max_w);
+    let h = rng.gen_range(room_min..=max_h);
+    let x = partition.x + MARGIN_TILES + rng.gen_range(0..=avail_w - w);
+    let y = partition.y + MARGIN_TILES + rng.gen_range(0..=avail_h - h);
+    Ok(TileRect { x, y, w, h })
+}
+
+fn connect_tree(layout: &mut Layout, node: &Node) -> Result<(), GenerateError> {
+    let Node::Branch {
+        rect,
+        split_vertical,
+        split_at,
+        left,
+        right,
+    } = node
+    else {
+        return Ok(());
+    };
+    let low_rooms = bordering(layout, left, *split_vertical, *split_at, true);
+    let high_rooms = bordering(layout, right, *split_vertical, *split_at, false);
+    if low_rooms.is_empty() || high_rooms.is_empty() {
+        return Err(GenerateError::Internal(
+            "a split has no room bordering one side".to_string(),
+        ));
+    }
+    let (low, high) = pick_tree_pair(layout, &low_rooms, &high_rooms, *split_vertical)
+        .ok_or_else(|| GenerateError::Internal("split pair list was empty".to_string()))?;
+    connect_across(layout, low, high, *split_vertical, *split_at, *rect)?;
+    layout.splits.push(SplitRecord {
+        vertical: *split_vertical,
+        at: *split_at,
+        parent: *rect,
+        low: low_rooms,
+        high: high_rooms,
+    });
+    connect_tree(layout, left)?;
+    connect_tree(layout, right)?;
+    Ok(())
+}
+
+fn bordering(
+    layout: &Layout,
+    node: &Node,
+    split_vertical: bool,
+    split_at: i32,
+    low_side: bool,
+) -> Vec<usize> {
+    let mut rooms = leaves_in(node);
+    rooms.retain(|&index| borders(&layout.rooms[index], split_vertical, split_at, low_side));
+    rooms.sort();
+    rooms
+}
+
+fn leaves_in(node: &Node) -> Vec<usize> {
+    match node {
+        Node::Leaf { room } => vec![*room],
+        Node::Branch { left, right, .. } => {
+            let mut rooms = leaves_in(left);
+            rooms.extend(leaves_in(right));
+            rooms
+        }
+    }
+}
+
+fn borders(room: &Room, split_vertical: bool, split_at: i32, low_side: bool) -> bool {
+    if low_side {
+        major_hi(&room.partition, split_vertical) == split_at
+    } else {
+        major_lo(&room.partition, split_vertical) == split_at
+    }
+}
+
+/// Prefer a pair that can take a straight doorway (more shared door tiles
+/// wins). Ties break on minor-axis distance, then on room index. No RNG: the
+/// tree must be a function of the placed rooms.
+fn pick_tree_pair(
+    layout: &Layout,
+    low: &[usize],
+    high: &[usize],
+    split_vertical: bool,
+) -> Option<(usize, usize)> {
+    let mut best: Option<(usize, usize)> = None;
+    let mut best_rank: Option<(i32, i32, usize, usize)> = None;
+    for &a in low {
+        for &b in high {
+            let straight = common_door_count(layout, a, b, split_vertical);
+            let dist = minor_distance(&layout.rooms[a].rect, &layout.rooms[b].rect, split_vertical);
+            let rank = (-straight, dist, a, b);
+            let replace = match best_rank {
+                None => true,
+                Some(current) => rank < current,
+            };
+            if replace {
+                best_rank = Some(rank);
+                best = Some((a, b));
+            }
+        }
+    }
+    best
+}
+
+fn common_door_count(layout: &Layout, low: usize, high: usize, split_vertical: bool) -> i32 {
+    let low_doors = valid_door_starts(&layout.rooms[low], high_major_side(split_vertical));
+    let high_doors = valid_door_starts(&layout.rooms[high], low_major_side(split_vertical));
+    low_doors
+        .iter()
+        .filter(|door| high_doors.contains(*door))
+        .count() as i32
+}
+
+fn minor_distance(a: &TileRect, b: &TileRect, split_vertical: bool) -> i32 {
+    (minor_center(a, split_vertical) - minor_center(b, split_vertical)).abs()
+}
+
+fn minor_center(rect: &TileRect, split_vertical: bool) -> i32 {
+    if split_vertical {
+        rect.y + rect.h / 2
+    } else {
+        rect.x + rect.w / 2
+    }
+}
+
+fn connect_across(
+    layout: &mut Layout,
+    low: usize,
+    high: usize,
+    split_vertical: bool,
+    split_at: i32,
+    parent: TileRect,
+) -> Result<(), GenerateError> {
+    if let Some(door) = try_straight(layout, low, high, split_vertical) {
+        add_straight(layout, low, high, split_vertical, door);
+        return Ok(());
+    }
+    // The rooms do not share a 2-tile run of wall, or that run is blocked.
+    // The gutter along the split is free of rooms (every room is inset by
+    // `MARGIN_TILES`), so a jog through it can still join them.
+    if try_add_jog(layout, low, high, split_vertical, split_at, parent) {
+        return Ok(());
+    }
+    Err(GenerateError::TreeRoute { low, high })
+}
+
+fn check_tree(layout: &Layout) -> Result<(), GenerateError> {
+    let rooms = layout.rooms.len();
+    if rooms == 0 {
+        return Err(GenerateError::Internal("layout has no rooms".to_string()));
+    }
+    if rooms == 1 {
+        if !layout.edges.is_empty() {
+            return Err(GenerateError::Internal(
+                "a single room should have no corridors".to_string(),
+            ));
+        }
+        return Ok(());
+    }
+    if layout.edges.len() != rooms - 1 || !connected(layout) {
+        return Err(GenerateError::Internal(
+            "spanning tree is missing an edge or is disconnected".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn place_loops(
+    layout: &mut Layout,
+    requested: u32,
+    rng: &mut ChaCha8Rng,
+) -> Result<(), GenerateError> {
+    if requested == 0 {
+        return Ok(());
+    }
+    let n = layout.rooms.len();
+    // Fresh pairs first, so an extra edge prefers a new cycle over a second
+    // corridor between rooms the tree already joined. Within each group the
+    // shuffle is the only randomness; door positions themselves are scanned
+    // from low to high, not drawn.
+    let mut fresh = Vec::new();
+    let mut parallel = Vec::new();
+    for i in 0..n {
+        for j in (i + 1)..n {
+            if layout.edges.contains(&(i, j)) {
+                parallel.push((i, j));
+            } else {
+                fresh.push((i, j));
+            }
+        }
+    }
+    fresh.shuffle(rng);
+    parallel.shuffle(rng);
+    fresh.append(&mut parallel);
+
+    let mut placed = 0u32;
+    for (a, b) in fresh {
+        if placed == requested {
+            break;
+        }
+        if try_add_extra(layout, a, b) {
+            placed += 1;
+        }
+    }
+    if placed < requested {
+        return Err(GenerateError::NotEnoughLoops { requested, placed });
+    }
+    Ok(())
+}
+
+fn try_add_extra(layout: &mut Layout, a: usize, b: usize) -> bool {
+    if try_add_straight_either(layout, a, b) {
+        return true;
+    }
+    // Clone the split record so the jog can mutably borrow the layout. The
+    // record is small (two room-index lists).
+    let split = layout
+        .splits
+        .iter()
+        .find(|split| split.links(a, b))
+        .cloned();
+    if let Some(split) = split {
+        let (low, high) = if split.low.contains(&a) {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        return try_add_jog(layout, low, high, split.vertical, split.at, split.parent);
+    }
+    false
+}
+
+fn try_add_straight_either(layout: &mut Layout, a: usize, b: usize) -> bool {
+    // Horizontal gap first (corridor runs in +X), then vertical. Both orders
+    // of the pair are tried so the caller does not have to know which room is
+    // on the low side.
+    let attempts = [(a, b, true), (b, a, true), (a, b, false), (b, a, false)];
+    for (low, high, split_vertical) in attempts {
+        if let Some(door) = try_straight(layout, low, high, split_vertical) {
+            add_straight(layout, low, high, split_vertical, door);
+            return true;
+        }
+    }
+    false
+}
+
+/// A straight corridor: one rectangle from `low`'s facing wall to `high`'s,
+/// 2 tiles thick, at a doorway that sits strictly inside both walls.
+///
+/// Returns the minor coordinate of the first free doorway, scanning upward
+/// (or rightward). `None` if the rooms do not face each other with a positive
+/// gap, or every candidate rectangle hits a room or an existing corridor.
+fn try_straight(layout: &Layout, low: usize, high: usize, split_vertical: bool) -> Option<i32> {
+    let low_face = major_hi(&layout.rooms[low].rect, split_vertical);
+    let high_face = major_lo(&layout.rooms[high].rect, split_vertical);
+    if low_face >= high_face {
+        return None;
+    }
+    let low_doors = valid_door_starts(&layout.rooms[low], high_major_side(split_vertical));
+    let high_doors = valid_door_starts(&layout.rooms[high], low_major_side(split_vertical));
+    for door in low_doors {
+        if !high_doors.contains(&door) {
+            continue;
+        }
+        let rect = straight_rect(split_vertical, low_face, high_face, door);
+        if pieces_free(layout, &[rect]) {
+            return Some(door);
+        }
+    }
+    None
+}
+
+fn straight_rect(split_vertical: bool, low_face: i32, high_face: i32, door: i32) -> TileRect {
+    rect_on_axes(
+        split_vertical,
+        low_face,
+        high_face - low_face,
+        door,
+        DOOR_TILES,
+    )
+}
+
+fn add_straight(layout: &mut Layout, low: usize, high: usize, split_vertical: bool, door: i32) {
+    let low_face = major_hi(&layout.rooms[low].rect, split_vertical);
+    let high_face = major_lo(&layout.rooms[high].rect, split_vertical);
+    let rect = straight_rect(split_vertical, low_face, high_face, door);
+    let id_low = layout.alloc_portal();
+    let id_high = layout.alloc_portal();
+    // The room's facing wall and the corridor's near wall are the same segment
+    // walked opposite ways, so they share a portal id. The far end is the
+    // other room.
+    push_door(
+        &mut layout.rooms[low],
+        high_major_side(split_vertical),
+        door,
+        id_low,
+    );
+    push_door(
+        &mut layout.rooms[high],
+        low_major_side(split_vertical),
+        door,
+        id_high,
+    );
+    let mut openings = no_openings();
+    push_opening(&mut openings, low_major_side(split_vertical), door, id_low);
+    push_opening(
+        &mut openings,
+        high_major_side(split_vertical),
+        door,
+        id_high,
+    );
+    layout.corridors.push(Corridor { rect, openings });
+    layout.edges.push((low.min(high), low.max(high)));
+}
+
+/// Jog through the gutter on the low side of a split.
+///
+/// ```text
+///   low room          gutter         high room
+///   +------+          |spine|        +------+
+///   |      +----------+     |        |      |
+///   |      | approach |     +--------+      |
+///   +------+          |     |        +------+
+///                     +-----+
+/// ```
+///
+/// The spine is 2 tiles wide (the margin) and tall enough that each doorway
+/// is strictly inside its side wall. Approaches are omitted when a room
+/// already ends on the gutter, in which case the room portals straight into
+/// the spine. The high approach always exists: the high room is inset by at
+/// least the margin past the split.
+fn try_add_jog(
+    layout: &mut Layout,
+    low: usize,
+    high: usize,
+    split_vertical: bool,
+    split_at: i32,
+    parent: TileRect,
+) -> bool {
+    let low_doors = valid_door_starts(&layout.rooms[low], high_major_side(split_vertical));
+    let high_doors = valid_door_starts(&layout.rooms[high], low_major_side(split_vertical));
+    for &door_low in &low_doors {
+        for &door_high in &high_doors {
+            let Some(pieces) = jog_pieces(
+                &layout.rooms[low].rect,
+                &layout.rooms[high].rect,
+                split_vertical,
+                split_at,
+                parent,
+                door_low,
+                door_high,
+            ) else {
+                continue;
+            };
+            let rects = pieces.rects();
+            if pieces_free(layout, &rects) && rects.iter().all(|rect| parent.contains(*rect)) {
+                commit_jog(
+                    layout,
+                    low,
+                    high,
+                    split_vertical,
+                    door_low,
+                    door_high,
+                    pieces,
+                );
+                return true;
+            }
+        }
+    }
+    false
+}
+
+struct JogPieces {
+    approach_low: Option<TileRect>,
+    spine: TileRect,
+    approach_high: TileRect,
+}
+
+impl JogPieces {
+    fn rects(&self) -> Vec<TileRect> {
+        let mut rects = Vec::new();
+        if let Some(rect) = self.approach_low {
+            rects.push(rect);
+        }
+        rects.push(self.spine);
+        rects.push(self.approach_high);
+        rects
+    }
+}
+
+fn jog_pieces(
+    low_rect: &TileRect,
+    high_rect: &TileRect,
+    split_vertical: bool,
+    split_at: i32,
+    parent: TileRect,
+    door_low: i32,
+    door_high: i32,
+) -> Option<JogPieces> {
+    let spine_major = split_at - MARGIN_TILES;
+    let low_face = major_hi(low_rect, split_vertical);
+    let high_face = major_lo(high_rect, split_vertical);
+    // The low room must end on or before the gutter. The high room must start
+    // after the split, leaving room for the high approach.
+    if low_face > spine_major || high_face <= split_at {
+        return None;
+    }
+    // Extend one tile past each doorway so the spine's side portals are
+    // strictly inside the spine wall. `split_axis_aligned_wall` requires that.
+    let minor_lo = door_low.min(door_high) - SHOULDER_TILES;
+    let minor_hi = door_low.max(door_high) + DOOR_TILES + SHOULDER_TILES;
+    if minor_lo < minor_lo_of(&parent, split_vertical)
+        || minor_hi > minor_hi_of(&parent, split_vertical)
+    {
+        return None;
+    }
+    let approach_low = if low_face < spine_major {
+        Some(rect_on_axes(
+            split_vertical,
+            low_face,
+            spine_major - low_face,
+            door_low,
+            DOOR_TILES,
+        ))
+    } else {
+        None
+    };
+    let spine = rect_on_axes(
+        split_vertical,
+        spine_major,
+        MARGIN_TILES,
+        minor_lo,
+        minor_hi - minor_lo,
+    );
+    let approach_high = rect_on_axes(
+        split_vertical,
+        split_at,
+        high_face - split_at,
+        door_high,
+        DOOR_TILES,
+    );
+    Some(JogPieces {
+        approach_low,
+        spine,
+        approach_high,
+    })
+}
+
+fn commit_jog(
+    layout: &mut Layout,
+    low: usize,
+    high: usize,
+    split_vertical: bool,
+    door_low: i32,
+    door_high: i32,
+    pieces: JogPieces,
+) {
+    let id_room_low = layout.alloc_portal();
+    let id_room_high = layout.alloc_portal();
+    let id_spine_high = layout.alloc_portal();
+    // No low approach: the room and the spine share the doorway, so they
+    // share the portal id. With an approach, that id stays on the room side
+    // and a new id joins the approach to the spine.
+    let id_spine_low = if pieces.approach_low.is_some() {
+        layout.alloc_portal()
+    } else {
+        id_room_low
+    };
+
+    push_door(
+        &mut layout.rooms[low],
+        high_major_side(split_vertical),
+        door_low,
+        id_room_low,
+    );
+    push_door(
+        &mut layout.rooms[high],
+        low_major_side(split_vertical),
+        door_high,
+        id_room_high,
+    );
+
+    if let Some(rect) = pieces.approach_low {
+        let mut openings = no_openings();
+        push_opening(
+            &mut openings,
+            low_major_side(split_vertical),
+            door_low,
+            id_room_low,
+        );
+        push_opening(
+            &mut openings,
+            high_major_side(split_vertical),
+            door_low,
+            id_spine_low,
+        );
+        layout.corridors.push(Corridor { rect, openings });
+    }
+
+    let mut spine_openings = no_openings();
+    push_opening(
+        &mut spine_openings,
+        low_major_side(split_vertical),
+        door_low,
+        id_spine_low,
+    );
+    push_opening(
+        &mut spine_openings,
+        high_major_side(split_vertical),
+        door_high,
+        id_spine_high,
+    );
+    layout.corridors.push(Corridor {
+        rect: pieces.spine,
+        openings: spine_openings,
+    });
+
+    let mut high_openings = no_openings();
+    push_opening(
+        &mut high_openings,
+        low_major_side(split_vertical),
+        door_high,
+        id_spine_high,
+    );
+    push_opening(
+        &mut high_openings,
+        high_major_side(split_vertical),
+        door_high,
+        id_room_high,
+    );
+    layout.corridors.push(Corridor {
+        rect: pieces.approach_high,
+        openings: high_openings,
+    });
+
+    layout.edges.push((low.min(high), low.max(high)));
+}
+
+fn pieces_free(layout: &Layout, pieces: &[TileRect]) -> bool {
+    for (index, piece) in pieces.iter().enumerate() {
+        if piece.w <= 0 || piece.h <= 0 {
+            return false;
+        }
+        if layout
+            .rooms
+            .iter()
+            .any(|room| piece.interior_overlaps(room.rect))
+        {
+            return false;
+        }
+        if layout
+            .corridors
+            .iter()
+            .any(|corridor| piece.interior_overlaps(corridor.rect))
+        {
+            return false;
+        }
+        if pieces[index + 1..]
+            .iter()
+            .any(|other| piece.interior_overlaps(*other))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn valid_door_starts(room: &Room, side: Side) -> Vec<i32> {
+    let (low, high) = wall_bounds(room.rect, side);
+    let mut starts = Vec::new();
+    if high - low < DOOR_TILES + 2 * SHOULDER_TILES {
+        return starts;
+    }
+    let last = high - SHOULDER_TILES - DOOR_TILES;
+    for start in (low + SHOULDER_TILES)..=last {
+        let end = start + DOOR_TILES;
+        if door_clear(&room.doors[side.index()], start, end) {
+            starts.push(start);
+        }
+    }
+    starts
+}
+
+fn door_clear(existing: &[Opening], start: i32, end: i32) -> bool {
+    existing
+        .iter()
+        .all(|door| end + SHOULDER_TILES <= door.start || start >= door.end + SHOULDER_TILES)
+}
+
+fn push_door(room: &mut Room, side: Side, start: i32, portal_id: u32) {
+    room.doors[side.index()].push(Opening {
+        start,
+        end: start + DOOR_TILES,
+        portal_id,
+    });
+}
+
+fn push_opening(openings: &mut [Vec<Opening>; 4], side: Side, start: i32, portal_id: u32) {
+    openings[side.index()].push(Opening {
+        start,
+        end: start + DOOR_TILES,
+        portal_id,
+    });
+}
+
+fn connected(layout: &Layout) -> bool {
+    let n = layout.rooms.len();
+    if n == 0 {
+        return false;
+    }
+    let mut adj = vec![Vec::new(); n];
+    for &(a, b) in &layout.edges {
+        adj[a].push(b);
+        adj[b].push(a);
+    }
+    // Sort so a later change cannot make a traversal depend on push order.
+    for neighbors in &mut adj {
+        neighbors.sort();
+    }
+    let mut seen = vec![false; n];
+    let mut queue = std::collections::VecDeque::new();
+    seen[0] = true;
+    queue.push_back(0);
+    while let Some(node) = queue.pop_front() {
+        for &next in &adj[node] {
+            if !seen[next] {
+                seen[next] = true;
+                queue.push_back(next);
+            }
+        }
+    }
+    seen.iter().all(|visited| *visited)
+}
+
+/// Top-left leaf in screen space (+Y down): smallest partition y, then x.
+/// That room is emitted as sector 0 so the header start sector is 0, matching
+/// the hand-built maps. The player stands at the room center, angle 0 (+X).
+fn choose_start(rooms: &[Room]) -> usize {
+    rooms
+        .iter()
+        .enumerate()
+        .min_by_key(|(index, room)| (room.partition.y, room.partition.x, *index))
+        .map(|(index, _)| index)
+        .unwrap_or(0)
+}
+
+fn emit_map(layout: &Layout) -> Result<Map, GenerateError> {
+    let mut draft = Vec::new();
+    let mut ranges = Vec::new();
+    let mut order = vec![layout.start];
+    for index in 0..layout.rooms.len() {
+        if index != layout.start {
+            order.push(index);
+        }
+    }
+    for room_index in order {
+        let walls = emit_rect(
+            layout.rooms[room_index].rect,
+            &layout.rooms[room_index].doors,
+        )?;
+        push_sector(&mut draft, &mut ranges, &walls)?;
+    }
+    for corridor in &layout.corridors {
+        let walls = emit_rect(corridor.rect, &corridor.openings)?;
+        push_sector(&mut draft, &mut ranges, &walls)?;
+    }
+    pair_portals(&mut draft)?;
+    close_loops(&mut draft, &ranges)?;
+    let walls = draft
+        .iter()
+        .map(|wall| wall_from_draft(&draft, wall))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let ceiling_z = ScaledZ::from_pixels(-EDITOR_HALF_HEIGHT_PIXELS);
+    let floor_z = ScaledZ::from_pixels(EDITOR_HALF_HEIGHT_PIXELS);
+    // Same standing camera as milestones 1 and 2. Every sector uses the editor
+    // default height, so the step across a portal is 0. Height variation is
+    // milestone 8 (`docs/decisions.md`).
+    let start_z = ScaledZ::from_pixels(EDITOR_HALF_HEIGHT_PIXELS - STANDING_OFFSET_PIXELS);
+    let start_room = &layout.rooms[layout.start];
+    let sectors = ranges
+        .iter()
+        .map(|range| editor_sector(range, ceiling_z, floor_z))
+        .collect();
+
+    Ok(Map {
+        version: MAP_VERSION,
+        start: PlayerStart {
+            x: scale_tile(start_room.rect.x + start_room.rect.w / 2)?,
+            y: scale_tile(start_room.rect.y + start_room.rect.h / 2)?,
+            z: start_z,
+            // 0 faces +X. buildinf.txt: 0..2048, clockwise from the right.
+            angle: BuildAngle::new(0),
+            sector: 0,
+        },
+        sectors,
+        walls,
+        sprites: Vec::new(),
+    })
+}
+
+fn editor_sector(range: &SectorRange, ceiling_z: ScaledZ, floor_z: ScaledZ) -> Sector {
+    Sector {
+        wallptr: range.wallptr,
+        wallnum: range.wallnum,
+        ceiling_z,
+        floor_z,
+        ceiling_stat: 0,
+        floor_stat: 0,
+        ceiling_picnum: BRICK,
+        ceiling_heinum: 0,
+        ceiling_shade: 0,
+        ceiling_pal: 0,
+        ceiling_xpanning: 0,
+        ceiling_ypanning: 0,
+        floor_picnum: BRICK,
+        floor_heinum: 0,
+        floor_shade: 0,
+        floor_pal: 0,
+        floor_xpanning: 0,
+        floor_ypanning: 0,
+        visibility: 0,
+        fog_pal: 0,
+        lotag: 0,
+        hitag: 0,
+        extra: EXTRA_NONE,
+    }
+}
+
+fn wall_from_draft(draft: &[DraftWall], wall: &DraftWall) -> Result<Wall, GenerateError> {
+    let next = usize::try_from(wall.point2).map_err(|_| {
+        GenerateError::Internal("point2 was not assigned before repeat calculation".to_string())
+    })?;
+    let partner = draft.get(next).ok_or_else(|| {
+        GenerateError::Internal("point2 points outside the wall array".to_string())
+    })?;
+    let length = (partner.x.get() - wall.x.get()).abs() + (partner.y.get() - wall.y.get()).abs();
+    let opening = wall.portal_id.is_some();
+    Ok(Wall {
+        x: wall.x,
+        y: wall.y,
+        point2: wall.point2,
+        nextwall: wall.nextwall,
+        nextsector: wall.nextsector,
+        cstat: if opening {
+            OPENING_CSTAT
+        } else {
+            CSTAT_WALL_BLOCK | CSTAT_WALL_BLOCK_HITSCAN
+        },
+        picnum: BRICK,
+        // Not displayed: cstat bit 4 is clear. 0 is the editor memset default,
+        // not a texture still to be chosen. See docs/verify.md.
+        overpicnum: PicNum::new(0),
+        shade: 0,
+        pal: 0,
+        xrepeat: room::editor_xrepeat(length, EDITOR_YREPEAT),
+        yrepeat: EDITOR_YREPEAT,
+        xpanning: 0,
+        ypanning: 0,
+        lotag: 0,
+        hitag: 0,
+        extra: EXTRA_NONE,
+    })
+}
+
+fn push_sector(
+    draft: &mut Vec<DraftWall>,
+    ranges: &mut Vec<SectorRange>,
+    walls: &[WallSeed],
+) -> Result<(), GenerateError> {
+    if walls.len() < 3 {
+        return Err(GenerateError::Internal(
+            "a sector needs at least 3 walls".to_string(),
+        ));
+    }
+    let sector = i16::try_from(ranges.len())
+        .map_err(|_| GenerateError::Internal("too many sectors for an i16 index".to_string()))?;
+    let wallptr = i16::try_from(draft.len())
+        .map_err(|_| GenerateError::Internal("too many walls for an i16 index".to_string()))?;
+    let wallnum = i16::try_from(walls.len())
+        .map_err(|_| GenerateError::Internal("a sector has too many walls".to_string()))?;
+    for wall in walls {
+        draft.push(DraftWall {
+            x: wall.at.0,
+            y: wall.at.1,
+            portal_id: wall.portal_id,
+            sector,
+            nextwall: NO_WALL,
+            nextsector: NO_SECTOR,
+            point2: NO_WALL,
+        });
+    }
+    ranges.push(SectorRange { wallptr, wallnum });
+    Ok(())
+}
+
+fn pair_portals(draft: &mut [DraftWall]) -> Result<(), GenerateError> {
+    // BTreeMap, not HashMap: if a bug ever iterated this to build geometry,
+    // the order would still follow portal id, which is assigned in route order.
+    let mut by_id: std::collections::BTreeMap<u32, Vec<usize>> = std::collections::BTreeMap::new();
+    for (index, wall) in draft.iter().enumerate() {
+        if let Some(id) = wall.portal_id {
+            by_id.entry(id).or_default().push(index);
+        }
+    }
+    for (id, walls) in by_id {
+        if walls.len() != 2 {
+            return Err(GenerateError::Internal(format!(
+                "portal {id} has {} walls, expected 2",
+                walls.len()
+            )));
+        }
+        let a = walls[0];
+        let b = walls[1];
+        let sector_b = draft[b].sector;
+        let sector_a = draft[a].sector;
+        draft[a].nextwall = i16::try_from(b).map_err(|_| {
+            GenerateError::Internal("partner wall index does not fit i16".to_string())
+        })?;
+        draft[a].nextsector = sector_b;
+        draft[b].nextwall = i16::try_from(a).map_err(|_| {
+            GenerateError::Internal("partner wall index does not fit i16".to_string())
+        })?;
+        draft[b].nextsector = sector_a;
+    }
+    Ok(())
+}
+
+fn close_loops(draft: &mut [DraftWall], ranges: &[SectorRange]) -> Result<(), GenerateError> {
+    for range in ranges {
+        let first = usize::try_from(range.wallptr)
+            .map_err(|_| GenerateError::Internal("negative wallptr".to_string()))?;
+        let count = usize::try_from(range.wallnum)
+            .map_err(|_| GenerateError::Internal("negative wallnum".to_string()))?;
+        if count < 3 || first + count > draft.len() {
+            return Err(GenerateError::Internal(
+                "sector wall range is outside the draft".to_string(),
+            ));
+        }
+        let last = first + count - 1;
+        // Each wall points at the next start in the loop. The last wall points
+        // back at the first, which is what `point2` means in buildinf.txt.
+        for (point2, wall) in (range.wallptr + 1..).zip(draft[first..last].iter_mut()) {
+            wall.point2 = point2;
+        }
+        draft[last].point2 = range.wallptr;
+    }
+    Ok(())
+}
+
+/// Walls of one clockwise rectangle, with doorways inserted.
+///
+/// A full-side opening (the corridor end that *is* the doorway) stays one
+/// wall. A partial opening is split by [`portals::split_axis_aligned_wall`],
+/// the same helper the milestone 2 map uses, so left / portal / right stay in
+/// `point2` order.
+fn emit_rect(rect: TileRect, openings: &[Vec<Opening>; 4]) -> Result<Vec<WallSeed>, GenerateError> {
+    let mut walls = Vec::new();
+    for side in Side::all() {
+        walls.extend(emit_side(rect, side, &openings[side.index()])?);
+    }
+    if walls.len() < 3 {
+        return Err(GenerateError::Internal(
+            "rectangle emitted fewer than 3 walls".to_string(),
+        ));
+    }
+    Ok(walls)
+}
+
+fn emit_side(
+    rect: TileRect,
+    side: Side,
+    openings: &[Opening],
+) -> Result<Vec<WallSeed>, GenerateError> {
+    let (start_tile, end_tile) = side_endpoints(rect, side);
+    let start = tile_point(start_tile)?;
+    let end = tile_point(end_tile)?;
+    let (low, high) = wall_bounds(rect, side);
+    if openings.is_empty() {
+        return Ok(vec![WallSeed {
+            at: start,
+            portal_id: None,
+        }]);
+    }
+
+    let mut ordered = openings.to_vec();
+    sort_in_walk_order(&mut ordered, side);
+    if ordered.len() == 1 && ordered[0].start == low && ordered[0].end == high {
+        return Ok(vec![WallSeed {
+            at: start,
+            portal_id: Some(ordered[0].portal_id),
+        }]);
+    }
+
+    let mut points = Vec::new();
+    let mut cursor = start;
+    for opening in &ordered {
+        if opening.start <= low || opening.end >= high || opening.start >= opening.end {
+            return Err(GenerateError::Internal(format!(
+                "opening {}..{} is not strictly inside wall {low}..{high}",
+                opening.start, opening.end
+            )));
+        }
+        let first = if walk_increases(side) {
+            opening.start
+        } else {
+            opening.end
+        };
+        let second = if walk_increases(side) {
+            opening.end
+        } else {
+            opening.start
+        };
+        let split = portals::split_axis_aligned_wall(
+            cursor,
+            end,
+            tile_point(point_on_side(rect, side, first))?,
+            tile_point(point_on_side(rect, side, second))?,
+        )?;
+        points.push(WallSeed {
+            at: cursor,
+            portal_id: None,
+        });
+        points.push(WallSeed {
+            at: split.portal.start,
+            portal_id: Some(opening.portal_id),
+        });
+        cursor = split.right.start;
+    }
+    points.push(WallSeed {
+        at: cursor,
+        portal_id: None,
+    });
+    Ok(points)
+}
+
+fn sort_in_walk_order(openings: &mut [Opening], side: Side) {
+    if walk_increases(side) {
+        openings.sort_by_key(|opening| opening.start);
+    } else {
+        // South and west are walked toward decreasing coordinates, so the
+        // opening whose far end is encountered first comes first.
+        openings.sort_by_key(|opening| std::cmp::Reverse(opening.end));
+    }
+}
+
+fn walk_increases(side: Side) -> bool {
+    matches!(side, Side::North | Side::East)
+}
+
+fn side_endpoints(rect: TileRect, side: Side) -> ((i32, i32), (i32, i32)) {
+    match side {
+        Side::North => ((rect.x, rect.y), (rect.right(), rect.y)),
+        Side::East => ((rect.right(), rect.y), (rect.right(), rect.bottom())),
+        Side::South => ((rect.right(), rect.bottom()), (rect.x, rect.bottom())),
+        Side::West => ((rect.x, rect.bottom()), (rect.x, rect.y)),
+    }
+}
+
+fn point_on_side(rect: TileRect, side: Side, varying: i32) -> (i32, i32) {
+    match side {
+        Side::North => (varying, rect.y),
+        Side::East => (rect.right(), varying),
+        Side::South => (varying, rect.bottom()),
+        Side::West => (rect.x, varying),
+    }
+}
+
+fn wall_bounds(rect: TileRect, side: Side) -> (i32, i32) {
+    match side {
+        Side::North | Side::South => (rect.x, rect.right()),
+        Side::East | Side::West => (rect.y, rect.bottom()),
+    }
+}
+
+fn tile_point(tile: (i32, i32)) -> Result<(BuildXy, BuildXy), GenerateError> {
+    Ok((scale_tile(tile.0)?, scale_tile(tile.1)?))
+}
+
+fn scale_tile(tile: i32) -> Result<BuildXy, GenerateError> {
+    if tile < 0 {
+        return Err(GenerateError::Internal(format!(
+            "negative tile coordinate {tile}"
+        )));
+    }
+    let units = tile
+        .checked_mul(TILE_XY)
+        .ok_or_else(|| GenerateError::Internal(format!("tile {tile} overflowed Build units")))?;
+    if units > COORD_LIMIT {
+        return Err(GenerateError::CoordinateBound {
+            rooms: 0,
+            room_min: 0,
+            side: tile,
+            extent: units,
+            bound: COORD_LIMIT,
+        });
+    }
+    Ok(BuildXy::new(units))
+}
+
+/// A rectangle in tile space. Half-open: `[x, x+w) × [y, y+h)`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct TileRect {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+impl TileRect {
+    fn right(self) -> i32 {
+        self.x + self.w
+    }
+
+    fn bottom(self) -> i32 {
+        self.y + self.h
+    }
+
+    fn interior_overlaps(self, other: Self) -> bool {
+        self.x < other.right()
+            && other.x < self.right()
+            && self.y < other.bottom()
+            && other.y < self.bottom()
+    }
+
+    fn contains(self, inner: Self) -> bool {
+        inner.x >= self.x
+            && inner.y >= self.y
+            && inner.right() <= self.right()
+            && inner.bottom() <= self.bottom()
+    }
+}
+
+/// Major axis runs perpendicular to the split (the direction a straight
+/// corridor travels). Minor axis runs along the split.
+fn major_lo(rect: &TileRect, split_vertical: bool) -> i32 {
+    if split_vertical {
+        rect.x
+    } else {
+        rect.y
+    }
+}
+
+fn major_hi(rect: &TileRect, split_vertical: bool) -> i32 {
+    if split_vertical {
+        rect.right()
+    } else {
+        rect.bottom()
+    }
+}
+
+fn minor_lo_of(rect: &TileRect, split_vertical: bool) -> i32 {
+    if split_vertical {
+        rect.y
+    } else {
+        rect.x
+    }
+}
+
+fn minor_hi_of(rect: &TileRect, split_vertical: bool) -> i32 {
+    if split_vertical {
+        rect.bottom()
+    } else {
+        rect.right()
+    }
+}
+
+fn rect_on_axes(
+    split_vertical: bool,
+    major: i32,
+    major_len: i32,
+    minor: i32,
+    minor_len: i32,
+) -> TileRect {
+    if split_vertical {
+        TileRect {
+            x: major,
+            y: minor,
+            w: major_len,
+            h: minor_len,
+        }
+    } else {
+        TileRect {
+            x: minor,
+            y: major,
+            w: minor_len,
+            h: major_len,
+        }
+    }
+}
+
+/// Side a room on the low half of a split presents to the split (east or south).
+fn high_major_side(split_vertical: bool) -> Side {
+    if split_vertical {
+        Side::East
+    } else {
+        Side::South
+    }
+}
+
+/// Side a room on the high half presents to the split (west or north).
+fn low_major_side(split_vertical: bool) -> Side {
+    if split_vertical {
+        Side::West
+    } else {
+        Side::North
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Side {
+    North,
+    East,
+    South,
+    West,
+}
+
+impl Side {
+    fn index(self) -> usize {
+        match self {
+            Side::North => 0,
+            Side::East => 1,
+            Side::South => 2,
+            Side::West => 3,
+        }
+    }
+
+    fn all() -> [Side; 4] {
+        [Side::North, Side::East, Side::South, Side::West]
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Opening {
+    start: i32,
+    end: i32,
+    portal_id: u32,
+}
+
+fn no_openings() -> [Vec<Opening>; 4] {
+    [Vec::new(), Vec::new(), Vec::new(), Vec::new()]
+}
+
+struct Room {
+    rect: TileRect,
+    partition: TileRect,
+    doors: [Vec<Opening>; 4],
+}
+
+struct Corridor {
+    rect: TileRect,
+    openings: [Vec<Opening>; 4],
+}
+
+struct Layout {
+    rooms: Vec<Room>,
+    corridors: Vec<Corridor>,
+    /// Undirected room pairs, smaller index first. A parallel corridor is a
+    /// second copy of the same pair: that still counts as one extra loop.
+    edges: Vec<(usize, usize)>,
+    splits: Vec<SplitRecord>,
+    start: usize,
+    next_portal: u32,
+}
+
+impl Layout {
+    fn alloc_portal(&mut self) -> u32 {
+        let id = self.next_portal;
+        self.next_portal += 1;
+        id
+    }
+}
+
+#[derive(Clone, Debug)]
+struct SplitRecord {
+    vertical: bool,
+    at: i32,
+    parent: TileRect,
+    low: Vec<usize>,
+    high: Vec<usize>,
+}
+
+impl SplitRecord {
+    fn links(&self, a: usize, b: usize) -> bool {
+        (self.low.contains(&a) && self.high.contains(&b))
+            || (self.low.contains(&b) && self.high.contains(&a))
+    }
+}
+
+enum Node {
+    Leaf {
+        room: usize,
+    },
+    Branch {
+        rect: TileRect,
+        split_vertical: bool,
+        split_at: i32,
+        left: Box<Node>,
+        right: Box<Node>,
+    },
+}
+
+struct WallSeed {
+    at: (BuildXy, BuildXy),
+    portal_id: Option<u32>,
+}
+
+struct DraftWall {
+    x: BuildXy,
+    y: BuildXy,
+    portal_id: Option<u32>,
+    sector: i16,
+    nextwall: i16,
+    nextsector: i16,
+    point2: i16,
+}
+
+struct SectorRange {
+    wallptr: i16,
+    wallnum: i16,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::{clockdir, point_in_polygon, signed_area, ClockDir};
+    use crate::mapfile::CSTAT_WALL_MASKED;
+    use crate::params::{GenerateParams, MIN_ROOM_TILES};
+
+    fn params(seed: u64, rooms: u32, loops: u32, min: u32, max: u32) -> GenerateParams {
+        GenerateParams::try_new(seed, rooms, loops, min, max).expect("test params")
+    }
+
+    fn layout_of(seed: u64, rooms: u32, loops: u32) -> Layout {
+        let params = params(seed, rooms, loops, 6, 10);
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        build_layout(&params, &mut rng)
+            .unwrap_or_else(|err| panic!("seed {seed} rooms {rooms} loops {loops} failed: {err}"))
+    }
+
+    fn share_edge(a: TileRect, b: TileRect) -> bool {
+        let x_overlap = a.x < b.right() && b.x < a.right();
+        let y_overlap = a.y < b.bottom() && b.y < a.bottom();
+        let x_touch = a.right() == b.x || b.right() == a.x;
+        let y_touch = a.bottom() == b.y || b.bottom() == a.y;
+        (x_overlap && y_touch) || (y_overlap && x_touch)
+    }
+
+    /// Gap on the axis that separates two rooms whose projections overlap.
+    /// `None` when they do not face (diagonal, or overlapping).
+    fn facing_gap(a: TileRect, b: TileRect) -> Option<i32> {
+        let x_overlap = a.x < b.right() && b.x < a.right();
+        let y_overlap = a.y < b.bottom() && b.y < a.bottom();
+        if x_overlap && !y_overlap {
+            let gap = if a.bottom() <= b.y {
+                b.y - a.bottom()
+            } else {
+                a.y - b.bottom()
+            };
+            Some(gap)
+        } else if y_overlap && !x_overlap {
+            let gap = if a.right() <= b.x {
+                b.x - a.right()
+            } else {
+                a.x - b.right()
+            };
+            Some(gap)
+        } else {
+            None
+        }
+    }
+
+    #[test]
+    fn rooms_do_not_overlap_and_keep_the_margin() {
+        for seed in [1u64, 2, 7, 99] {
+            let layout = layout_of(seed, 10, 0);
+            assert_eq!(layout.rooms.len(), 10);
+            for (index, room) in layout.rooms.iter().enumerate() {
+                assert!(room.rect.x >= 0 && room.rect.y >= 0);
+                assert!(room.rect.right() * TILE_XY <= COORD_LIMIT);
+                assert!(room.rect.bottom() * TILE_XY <= COORD_LIMIT);
+                assert!(room.partition.contains(room.rect));
+                // Inset is at least the margin on every side of the leaf.
+                assert!(room.rect.x >= room.partition.x + MARGIN_TILES);
+                assert!(room.rect.y >= room.partition.y + MARGIN_TILES);
+                assert!(room.rect.right() <= room.partition.right() - MARGIN_TILES);
+                assert!(room.rect.bottom() <= room.partition.bottom() - MARGIN_TILES);
+                for other in &layout.rooms[index + 1..] {
+                    assert!(
+                        !room.rect.interior_overlaps(other.rect),
+                        "seed {seed}: rooms {index} overlap"
+                    );
+                    assert!(
+                        !room.partition.interior_overlaps(other.partition),
+                        "seed {seed}: leaves overlap"
+                    );
+                    assert!(
+                        !share_edge(room.rect, other.rect),
+                        "seed {seed}: rooms {index} share an edge without a portal"
+                    );
+                    // Facing rooms are separated by the inset on both sides of the
+                    // partition edge between them. Diagonal rooms are not required
+                    // to keep that full gap; they only have to stay disjoint.
+                    if let Some(separation) = facing_gap(room.rect, other.rect) {
+                        assert!(
+                        separation >= 2 * MARGIN_TILES,
+                        "seed {seed}: facing rooms closer than the spacing margin ({separation})"
+                    );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_spanning_tree_connects_every_room_and_loops_add_exactly_that_many_edges() {
+        let tree = layout_of(1, 10, 0);
+        assert_eq!(tree.edges.len(), 9);
+        assert!(connected(&tree));
+        assert_eq!(
+            tree.edges.len(),
+            tree.edges
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            "a pure tree has no parallel edges"
+        );
+
+        let with_loops = layout_of(1, 10, 2);
+        assert_eq!(with_loops.edges.len(), 11, "9 tree edges + 2 loops");
+        assert!(connected(&with_loops));
+        for corridor in &with_loops.corridors {
+            assert!(corridor.rect.w == DOOR_TILES || corridor.rect.h == DOOR_TILES);
+            for room in &with_loops.rooms {
+                assert!(!corridor.rect.interior_overlaps(room.rect));
+            }
+        }
+        for (index, corridor) in with_loops.corridors.iter().enumerate() {
+            for other in &with_loops.corridors[index + 1..] {
+                assert!(!corridor.rect.interior_overlaps(other.rect));
+            }
+        }
+    }
+
+    #[test]
+    fn one_room_has_no_corridor_and_a_second_loop_is_an_error_when_it_cannot_fit() {
+        let alone = layout_of(3, 1, 0);
+        assert_eq!(alone.rooms.len(), 1);
+        assert!(alone.edges.is_empty());
+        assert!(alone.corridors.is_empty());
+
+        let params = params(3, 1, 1, 6, 10);
+        let mut rng = ChaCha8Rng::seed_from_u64(3);
+        match build_layout(&params, &mut rng) {
+            Err(GenerateError::NotEnoughLoops {
+                requested: 1,
+                placed: 0,
+            }) => {}
+            Err(err) => panic!("expected NotEnoughLoops, got {err}"),
+            Ok(_) => panic!("one room cannot loop"),
+        }
+    }
+
+    #[test]
+    fn generated_maps_keep_milestone_2_portal_rules() {
+        let map = generate(&params(1, 8, 1, 6, 10)).expect("seed 1");
+        assert!(map.sprites.is_empty(), "single-player start is the header");
+        assert_eq!(map.start.sector, 0);
+        assert_eq!(map.start.angle.get(), 0);
+        assert_eq!(map.start.z, ScaledZ::from_pixels(-8));
+        let start_sector = &map.sectors[0];
+        let points = (start_sector.wallptr as usize
+            ..start_sector.wallptr as usize + start_sector.wallnum as usize)
+            .map(|index| (map.walls[index].x, map.walls[index].y))
+            .collect::<Vec<_>>();
+        assert!(point_in_polygon(map.start.x, map.start.y, &points));
+
+        for sector in &map.sectors {
+            assert_eq!(sector.ceiling_z, ScaledZ::from_pixels(-32));
+            assert_eq!(sector.floor_z, ScaledZ::from_pixels(32));
+            assert_eq!(sector.ceiling_picnum, BRICK);
+            assert_eq!(sector.floor_picnum, BRICK);
+            assert_eq!(sector.lotag, 0);
+            assert_eq!(sector.hitag, 0);
+            let loop_points = (sector.wallptr as usize
+                ..sector.wallptr as usize + sector.wallnum as usize)
+                .map(|index| (map.walls[index].x, map.walls[index].y))
+                .collect::<Vec<_>>();
+            assert_eq!(clockdir(&loop_points), Some(ClockDir::Cw));
+            assert!(signed_area(&loop_points) > 0);
+        }
+
+        let mut portal_count = 0usize;
+        for wall in &map.walls {
+            assert_eq!(wall.picnum, BRICK);
+            assert_eq!(wall.lotag, 0);
+            assert_eq!(wall.hitag, 0);
+            assert_eq!(wall.cstat & CSTAT_WALL_MASKED, 0, "no see-through mask");
+            if wall.nextwall >= 0 {
+                portal_count += 1;
+                assert_eq!(wall.cstat, OPENING_CSTAT);
+            } else {
+                assert_eq!(wall.cstat, CSTAT_WALL_BLOCK | CSTAT_WALL_BLOCK_HITSCAN);
+            }
+        }
+        assert!(portal_count >= 2, "at least one doorway pair");
+        assert_eq!(portal_count % 2, 0);
+
+        // Sector bounding boxes may touch at a portal but must not overlap.
+        let boxes: Vec<_> = map
+            .sectors
+            .iter()
+            .map(|sector| {
+                let pts = (sector.wallptr as usize
+                    ..sector.wallptr as usize + sector.wallnum as usize)
+                    .map(|index| (map.walls[index].x.get(), map.walls[index].y.get()));
+                let (mut min_x, mut min_y, mut max_x, mut max_y) =
+                    (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+                for (x, y) in pts {
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x);
+                    max_y = max_y.max(y);
+                }
+                (min_x, min_y, max_x, max_y)
+            })
+            .collect();
+        for (index, a) in boxes.iter().enumerate() {
+            for b in &boxes[index + 1..] {
+                let overlaps = a.0.max(b.0) < a.2.min(b.2) && a.1.max(b.1) < a.3.min(b.3);
+                assert!(!overlaps, "sector interiors overlap");
+            }
+        }
+    }
+
+    #[test]
+    fn the_same_seed_and_params_are_byte_identical_and_another_seed_is_not() {
+        let first = generate(&params(1, 10, 2, 6, 10))
+            .unwrap()
+            .write_bytes()
+            .unwrap();
+        let second = generate(&params(1, 10, 2, 6, 10))
+            .unwrap()
+            .write_bytes()
+            .unwrap();
+        assert_eq!(first, second);
+        let other = generate(&params(2, 10, 2, 6, 10))
+            .unwrap()
+            .write_bytes()
+            .unwrap();
+        assert_ne!(first, other, "seed 2 should not collide with seed 1");
+        // Difficulty is not a library input. The bytes above are the map the
+        // CLI writes for seed 1 / 10 rooms / 2 loops / default room size.
+        let _ = MIN_ROOM_TILES;
+    }
+
+    #[test]
+    fn a_narrow_room_range_is_rejected_before_placement() {
+        let err = GenerateParams::try_new(1, 4, 0, 2, 8).unwrap_err();
+        assert!(matches!(err, GenerateError::RoomTooNarrow { min: 2 }));
+        let err = GenerateParams::try_new(1, 0, 0, 6, 10).unwrap_err();
+        assert!(matches!(err, GenerateError::RoomCount { rooms: 0, .. }));
+        let err = GenerateParams::try_new(1, 4, 0, 8, 4).unwrap_err();
+        assert!(matches!(
+            err,
+            GenerateError::RoomSizeOrder { min: 8, max: 4 }
+        ));
+    }
+
+    #[test]
+    fn documented_params_succeed_for_many_seeds() {
+        let mut failed = 0u32;
+        for seed in 0..40u64 {
+            let params = params(seed, 10, 2, 6, 10);
+            if generate(&params).is_err() {
+                failed += 1;
+            }
+        }
+        assert_eq!(
+            failed, 0,
+            "{failed} of 40 seeds failed for 10 rooms and 2 loops"
+        );
+    }
+
+    #[test]
+    fn an_east_door_reuses_the_three_piece_split() {
+        let rect = TileRect {
+            x: 0,
+            y: 0,
+            w: 8,
+            h: 8,
+        };
+        let mut openings = no_openings();
+        openings[Side::East.index()].push(Opening {
+            start: 3,
+            end: 5,
+            portal_id: 7,
+        });
+        let walls = emit_rect(rect, &openings).unwrap();
+        // Four sides, and the east side grows from 1 wall to 3.
+        assert_eq!(walls.len(), 6);
+        assert_eq!(walls[2].portal_id, Some(7));
+        assert_eq!(walls[2].at.0.get(), 8 * TILE_XY);
+        assert_eq!(walls[2].at.1.get(), 3 * TILE_XY);
+        assert!(walls[1].portal_id.is_none());
+        assert!(walls[3].portal_id.is_none());
+    }
+}
