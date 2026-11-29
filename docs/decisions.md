@@ -66,6 +66,24 @@
 
 **Reason.** This milestone's map has no exit, so SPEC.md section 8 item 3 ("start reaches the exit") is still milestone 4. The prompt requires both rooms reachable from the start. The corridor is a sector, so the check is "every sector on the portal graph". That matches the later spanning-tree rule that every room is reachable, and it does not add lock logic. Shoelace stays a cross-check, as decided on 2026-11-27: `clockdir` is what the editor uses, and on these convex loops the two agree.
 
+## 2026-11-28 — BSP room placement, not a grid packer
+
+**Decision.** Milestone 3 places rooms with a BSP, not a grid packer. This is Mike's choice. The generator splits one square recursively, keeps a split only when both children can hold the room counts assigned to them, and places one axis-aligned rectangle in each leaf. Leaves are inset by 2 tiles (the corridor width) so rooms do not touch. Corridors are their own sectors. A spanning tree is built first, by connecting one room from each side of every split. `--loops` then adds that many extra connections. If fewer than requested can be routed without overlapping sectors, generation fails instead of quietly adding fewer.
+
+**Reason.** SPEC.md section 2 lists grid or BSP as alternatives. The milestone 3 prompt requires BSP and asks that this choice be recorded as Mike's. A capacity check on each split (`floor(w / min) * floor(h / min)`) is what makes "exactly N rooms" succeed whenever the root square can hold them, instead of hoping a random split sequence does not get stuck. The 2-tile inset is the spacing margin from SPEC.md section 4 and is wide enough for the gutter a jog corridor uses. Facing rooms (projections overlap) are therefore at least 4 tiles apart. Diagonal rooms can be closer; they still do not overlap or share an edge.
+
+## 2026-11-28 — `--loops` is a count of extra connections, not a fraction
+
+**Decision.** `--loops` is a non-negative integer: the number of room-to-room connections added after the spanning tree. `0` is the tree alone. `2` means exactly two extra connections. A decimal such as `0.5` is a usage error, not a silent truncation. The default is 0.
+
+**Reason.** SPEC.md section 6 lists `--loops` as a 0.0–1.0 fraction. The milestone 3 prompt gives `--loops 2` as the invocation and says to pick one interpretation and record it, rather than guess. A count is what "loop count behaves as specified" can assert: a successful map has `rooms - 1 + loops` connections. A fraction would need a rounding rule the spec does not give. Failing when the geometry cannot hold that many extras keeps the count honest; the property tests already accept a clean error.
+
+## 2026-11-28 — Layout defaults that the spec does not pin down
+
+**Decision.** `--room-size` defaults to 6-10 tiles. A room side below 4 is rejected. Corridor and doorway width stay 2 tiles. Every sector uses the editor default height (`±(32<<8)`). The map starts at the origin and grows toward +X/+Y. A layout whose root square would pass ±65536 Build units is rejected. `--difficulty` is parsed (1-5) and ignored. The start room is the leaf with the smallest partition y, then x (top-left in screen space). The header start is that room's center, angle 0, sector 0. There is no retry with a derived seed.
+
+**Reason.** The documented `generate` command does not pass `--room-size`, so a default is required. 6-10 is the milestone 1/2 room (8 tiles) with a little variation, and 4 is the smallest side that can hold a 2-tile door with a 1-tile shoulder on each side (`split_axis_aligned_wall` rejects a portal that touches an end). The 2-tile width is the milestone 2 doorway, already checked against `clipdist` 164. Equal heights continue the 2026-11-28 decision; milestone 8 owns steps. ±65536 is SPEC.md section 3's coordinate note and the minimum `editorgridextent` (`docs/verify.md`); `BXY_MAX` is larger, and we do not use that extra range. Difficulty cannot affect geometry until enemies exist, but the documented command passes it, so rejecting it would break that command. The top-left start is a stable Rogue-like corner and does not need an extra RNG draw. SPEC.md section 8's retry rule is not assigned to this milestone; a failed layout is a clean error instead.
+
 ## 2026-11-27 — Clockwise test follows Mapster32's `clockdir`
 
 **Decision.** The validator's winding check is a port of `clockdir`, widened to `i64` for the cross product. Shoelace signed area is a helper and a test cross-check, not the pass/fail test.

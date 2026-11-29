@@ -239,3 +239,16 @@ Sources consulted 2026-11-28, still under `vendor-ref/eduke32/`. Nothing here wa
 | Jump | `player.cpp` around line 5572: while jumping, `vel.z` is reduced by `sintable[...] / 12` until `jumping_counter` passes 1280 | Not a single stored height. Not used as a limit. Recorded so it is not invented later. |
 
 The z scale is unchanged (`<< 8`). See the milestone 1 section and `docs/decisions.md`.
+
+## Milestone 3: coordinate bound, no new tiles
+
+Sources consulted 2026-11-28, still under `vendor-ref/eduke32/`. Nothing here was taken from memory. No new picnum, lotag, or hitag was introduced. Surfaces are still `BRICK` (626). Openings still use `cstat` 0. Corridor width is still 2 tiles, the doorway checked against `clipdist` 164 in the milestone 2 section.
+
+| What | Source | Conclusion |
+|---|---|---|
+| Hard x/y cap | `source/build/include/build.h` `BXY_MAX` 524288, comment "max x/y val (= max editorgridextent in Mapster32)" | The engine's hard cap. Generated maps do not use this range. |
+| Editor grid default and floor | `source/build/src/config.cpp` `loadsetup`: `editorgridextent = 131072`, then `clamp(tmp, 65536, BXY_MAX)` | A map inside ±65536 fits the editor grid even when the extent is at its minimum. |
+| Grid loop is inclusive | `source/build/src/2d.cpp` `for (i=-editorgridextent; i<=editorgridextent; ...)` | 65536 itself is a legal coordinate when the extent is 65536. The generator allows it and rejects anything past it. |
+| SPEC.md section 3 | "Coordinate range: about +/-65536 in x/y" | The bound the generator enforces. Recorded as a policy in `docs/decisions.md`, not as an engine reject of larger files. |
+
+The loader does not reject a coordinate outside ±65536. The check in `engine.cpp` around line 1869 that mentions `BXY_MAX` is a draw-time border test on a cross product, not a map-load limit. Generated layouts stay inside the smaller documented bound so Mapster32 can show them without an `editorgridextent` change.
