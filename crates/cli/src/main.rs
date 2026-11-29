@@ -24,12 +24,13 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Write a seeded BSP dungeon (milestone 3).
+    /// Write a seeded BSP dungeon.
     ///
     /// Rooms are placed by recursive partition, then joined by a spanning tree
     /// and `--loops` extra corridors. Player 1's start is the map header, in
-    /// the top-left room, not an APLAYER sprite. `--difficulty` is accepted so
-    /// the documented command works; it does not change the map yet.
+    /// the top-left room, not an APLAYER sprite. The exit is a nuke button in
+    /// the farthest room. `--difficulty` is accepted so the documented command
+    /// works; it does not change the map yet.
     Generate {
         /// Seed for generation. If omitted, one `u64` is drawn from OS entropy,
         /// printed, and used for every later choice.
@@ -57,7 +58,8 @@ enum Command {
     /// Write a hand-built single-room v7 map (milestone 1).
     ///
     /// The map is deterministic: there is no seed and no RNG. Player 1's start
-    /// is the map header, not an APLAYER sprite.
+    /// is the map header, not an APLAYER sprite. The exit is a nuke button on
+    /// the east wall, which is the wall the start faces.
     GenerateRoom {
         /// Output `.map` path. Parent directories are created.
         #[arg(long)]
@@ -66,7 +68,8 @@ enum Command {
     /// Write two rooms joined by a corridor (milestone 2).
     ///
     /// The map is deterministic: there is no seed and no RNG. Player 1's start
-    /// is the map header, in the first room, not an APLAYER sprite.
+    /// is the map header, in the first room, not an APLAYER sprite. The exit
+    /// is a nuke button in the far room.
     GenerateTwoRooms {
         /// Output `.map` path. Parent directories are created.
         #[arg(long)]

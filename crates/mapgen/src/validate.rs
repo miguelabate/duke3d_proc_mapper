@@ -10,14 +10,25 @@
 //! Milestone 2 keeps those checks and adds portal-graph reachability: every
 //! sector must be reachable from the start sector by walking `nextsector`.
 //! That is how both rooms of the corridor map are required to be reachable.
-//! It is not the milestone 4 "start reaches the exit" check (there is no exit
-//! yet) and it is not key-before-lock (milestone 8).
+//! Key-before-lock is still milestone 8.
+//!
+//! Milestone 4 is the first one that places a sprite (the nuke-button exit),
+//! so sprite checks turn on here: each sprite's `sectnum` is the sector that
+//! contains its xy, the point is not on a wall segment, and z is inside the
+//! sector's vertical span (on the floor is allowed, for later floor sprites;
+//! above the ceiling or below the floor is not). A generated map must also
+//! contain one usable normal exit, and the portal walk from the start must
+//! reach that exit's sector. The all-sector walk is not removed.
 //!
 //! Struct sizes are asserted by the mapfile tests; this function checks the
 //! counts and the geometry those bytes describe.
 
-use crate::geometry::{clockdir, point_in_polygon, ClockDir};
-use crate::mapfile::{Map, MAP_VERSION, MAX_SECTORS, MAX_SPRITES, MAX_TILES, MAX_WALLS};
+use crate::exit;
+use crate::fixture::NUKEBUTTON;
+use crate::geometry::{clockdir, point_in_polygon, point_on_boundary, ClockDir};
+use crate::mapfile::{
+    Map, MAP_VERSION, MAX_SECTORS, MAX_SPRITES, MAX_STATUS, MAX_TILES, MAX_WALLS,
+};
 use crate::portals::{self, PortalError};
 
 /// Why a map failed the milestone 1 checks.
@@ -97,6 +108,51 @@ pub enum ValidationError {
         picnum: i16,
         max_tiles: i32,
     },
+    #[error("sprite {sprite} sectnum {sectnum} is outside 0..{num_sectors}")]
+    SpriteSectorOutOfRange {
+        sprite: usize,
+        sectnum: i16,
+        num_sectors: usize,
+    },
+    #[error("sprite {sprite} claims sector {claimed}, but its position is in sector {found}")]
+    SpriteWrongSector {
+        sprite: usize,
+        claimed: i16,
+        found: usize,
+    },
+    #[error("sprite {sprite} at ({x}, {y}) is outside every sector")]
+    SpriteOutside { sprite: usize, x: i32, y: i32 },
+    #[error("sprite {sprite} at ({x}, {y}) lies on a wall of sector {sector}")]
+    SpriteOnWall {
+        sprite: usize,
+        x: i32,
+        y: i32,
+        sector: usize,
+    },
+    #[error(
+        "sprite {sprite} z {z} is outside sector {sector} (ceiling {ceiling_z}, floor {floor_z}; z grows downward)"
+    )]
+    SpriteZ {
+        sprite: usize,
+        sector: usize,
+        z: i32,
+        ceiling_z: i32,
+        floor_z: i32,
+    },
+    #[error("sprite {sprite} statnum {statnum} is outside 0..{max_status}")]
+    SpriteStatnum {
+        sprite: usize,
+        statnum: i16,
+        max_status: i16,
+    },
+    #[error("map has no level exit (a NUKEBUTTON sprite the player can use)")]
+    MissingExit,
+    #[error("exit sprite {sprite} is not a usable nuke button: {reason}")]
+    ExitMalformed { sprite: usize, reason: &'static str },
+    #[error("exit in sector {sector} is not reachable from start sector {start} through portals")]
+    ExitUnreachable { sector: usize, start: i16 },
+    #[error("could not place the level exit: {0}")]
+    ExitPlacement(String),
 }
 
 /// Run the milestone 1 checks. Returns the same map only by not erroring;
@@ -162,9 +218,15 @@ pub fn validate(map: &Map) -> Result<(), ValidationError> {
     }
     portals::check_portals(&map.walls, &ranges)?;
     check_start(map)?;
+    // Sprites first, so a button sitting on a wall or in the wrong sector is
+    // reported as that, not as a missing exit. The exit's sector is then the
+    // target of the portal walk.
+    check_sprites(map)?;
+    let exit_sector = check_exit(map)?;
     // After portals and the start sector are known to be consistent. A sector
-    // with no `nextsector` link back to the start cannot be walked into.
-    check_reachable(map)?;
+    // with no `nextsector` link back to the start cannot be walked into. The
+    // exit check is the milestone 4 rule; the all-sector check stays.
+    check_reachable(map, exit_sector)?;
     Ok(())
 }
 
@@ -308,14 +370,127 @@ fn check_start(map: &Map) -> Result<(), ValidationError> {
     Ok(())
 }
 
-/// Every sector is reachable from the header start by crossing portals.
+/// Every sprite is in the sector it names, and not embedded in a wall.
+///
+/// `inside()` counts a point on a wall as inside. That is not a place to
+/// stand a sprite: the validator treats the segment as the wall and rejects
+/// it. z may sit on the floor (`SPEC.md` section 4, for later floor sprites)
+/// but not past either plane. The exit button sits above the floor; that
+/// stricter offset is [`exit::field_defect`], not this check, so a later
+/// floor sprite does not have to weaken it.
+fn check_sprites(map: &Map) -> Result<(), ValidationError> {
+    for (index, sprite) in map.sprites.iter().enumerate() {
+        check_picnum(sprite.picnum.get(), "sprite")?;
+        if sprite.statnum < 0 || sprite.statnum >= MAX_STATUS {
+            return Err(ValidationError::SpriteStatnum {
+                sprite: index,
+                statnum: sprite.statnum,
+                max_status: MAX_STATUS,
+            });
+        }
+        if sprite.sectnum < 0 || sprite.sectnum as usize >= map.sectors.len() {
+            return Err(ValidationError::SpriteSectorOutOfRange {
+                sprite: index,
+                sectnum: sprite.sectnum,
+                num_sectors: map.sectors.len(),
+            });
+        }
+        let claimed = sprite.sectnum as usize;
+        let points = outer_loop_points(map, claimed);
+        // On the segment first. `point_in_polygon` would otherwise accept it.
+        if point_on_boundary(sprite.x, sprite.y, &points) {
+            return Err(ValidationError::SpriteOnWall {
+                sprite: index,
+                x: sprite.x.get(),
+                y: sprite.y.get(),
+                sector: claimed,
+            });
+        }
+        if !point_in_polygon(sprite.x, sprite.y, &points) {
+            if let Some(found) = sector_containing(map, sprite.x, sprite.y) {
+                return Err(ValidationError::SpriteWrongSector {
+                    sprite: index,
+                    claimed: sprite.sectnum,
+                    found,
+                });
+            }
+            return Err(ValidationError::SpriteOutside {
+                sprite: index,
+                x: sprite.x.get(),
+                y: sprite.y.get(),
+            });
+        }
+        let sector = &map.sectors[claimed];
+        let z = sprite.z.get();
+        let ceiling_z = sector.ceiling_z.get();
+        let floor_z = sector.floor_z.get();
+        // z grows downward. On the floor is inside; past the floor, or on
+        // or above the ceiling, is not.
+        if z <= ceiling_z || z > floor_z {
+            return Err(ValidationError::SpriteZ {
+                sprite: index,
+                sector: claimed,
+                z,
+                ceiling_z,
+                floor_z,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Index of a sector whose outer loop contains `(x, y)`, if any.
+///
+/// Sectors are scanned in index order. v1 sectors meet only on portal
+/// segments, and a point on a segment is rejected before this is called, so
+/// the first hit is the only hit.
+fn sector_containing(
+    map: &Map,
+    x: crate::units::BuildXy,
+    y: crate::units::BuildXy,
+) -> Option<usize> {
+    (0..map.sectors.len()).find(|&index| {
+        let points = outer_loop_points(map, index);
+        point_in_polygon(x, y, &points) && !point_on_boundary(x, y, &points)
+    })
+}
+
+/// The sector of the first usable normal exit.
+///
+/// A sprite with picnum [`NUKEBUTTON`] that fails [`exit::field_defect`] is
+/// not an exit. If every such sprite fails, the first failure (sprite index
+/// order) is the error, so the message does not depend on hash order. No
+/// nuke button at all is [`ValidationError::MissingExit`].
+fn check_exit(map: &Map) -> Result<usize, ValidationError> {
+    let mut first_defect: Option<(usize, &'static str)> = None;
+    for (index, sprite) in map.sprites.iter().enumerate() {
+        if sprite.picnum != NUKEBUTTON {
+            continue;
+        }
+        let floor_z = map.sectors[sprite.sectnum as usize].floor_z;
+        if let Some(reason) = exit::field_defect(sprite, floor_z) {
+            if first_defect.is_none() {
+                first_defect = Some((index, reason));
+            }
+            continue;
+        }
+        return Ok(sprite.sectnum as usize);
+    }
+    if let Some((sprite, reason)) = first_defect {
+        return Err(ValidationError::ExitMalformed { sprite, reason });
+    }
+    Err(ValidationError::MissingExit)
+}
+
+/// Every sector is reachable from the header start by crossing portals, and
+/// the exit's sector is on that walk.
 ///
 /// The graph edge is a wall whose `nextsector` is set. `check_portals` has
 /// already required that link to be reciprocal and to share endpoints, so a
-/// visited sector can actually be entered from the previous one. Sectors are
-/// visited in index order of discovery via a queue; the first missing index
-/// is the error, so the message does not depend on `HashMap` order.
-fn check_reachable(map: &Map) -> Result<(), ValidationError> {
+/// visited sector can actually be entered from the previous one. An unvisited
+/// exit sector is reported on its own, before the first other missing sector,
+/// so a sealed-off exit is not buried in the generic unreachable error.
+fn check_reachable(map: &Map, exit_sector: usize) -> Result<(), ValidationError> {
     let sector_count = map.sectors.len();
     let start = map.start.sector as usize;
     let mut seen = vec![false; sector_count];
@@ -340,6 +515,12 @@ fn check_reachable(map: &Map) -> Result<(), ValidationError> {
         }
     }
 
+    if exit_sector >= sector_count || !seen[exit_sector] {
+        return Err(ValidationError::ExitUnreachable {
+            sector: exit_sector,
+            start: map.start.sector,
+        });
+    }
     if let Some(sector) = seen.iter().position(|visited| !visited) {
         return Err(ValidationError::Unreachable {
             sector,
@@ -457,7 +638,15 @@ mod tests {
                 wall(10, 10, 3),
                 wall(0, 10, 0),
             ],
-            sprites: Vec::new(),
+            // Center of the square: inside, not on a wall. The exit fields
+            // are the fixture, so the passing tests are not testing placement.
+            sprites: vec![exit::sprite_at(
+                BuildXy::new(5),
+                BuildXy::new(5),
+                ScaledZ::from_pixels(32),
+                0,
+                0,
+            )],
         }
     }
 
@@ -549,7 +738,15 @@ mod tests {
                 wall(20, 0, 7),
                 wall(20, 10, 4),
             ],
-            sprites: Vec::new(),
+            // In sector 0, so an unlinked sector 1 is still the generic
+            // unreachable error rather than an unreachable exit.
+            sprites: vec![exit::sprite_at(
+                BuildXy::new(5),
+                BuildXy::new(5),
+                ScaledZ::from_pixels(32),
+                0,
+                0,
+            )],
         }
     }
 
@@ -566,6 +763,84 @@ mod tests {
                 sector: 1,
                 start: 0
             })
+        ));
+    }
+
+    #[test]
+    fn a_map_without_an_exit_fails() {
+        let mut map = clockwise_room();
+        map.sprites.clear();
+        assert!(matches!(validate(&map), Err(ValidationError::MissingExit)));
+    }
+
+    #[test]
+    fn an_exit_the_start_cannot_reach_fails() {
+        let mut map = two_squares(false);
+        // Move the button into the sealed sector. The walk never enters it.
+        map.sprites[0].x = BuildXy::new(15);
+        map.sprites[0].sectnum = 1;
+        assert!(matches!(
+            validate(&map),
+            Err(ValidationError::ExitUnreachable {
+                sector: 1,
+                start: 0
+            })
+        ));
+    }
+
+    #[test]
+    fn a_sprite_claiming_the_wrong_sector_fails() {
+        let mut map = two_squares(true);
+        // (5, 5) is in sector 0. Naming sector 1 is a lie.
+        map.sprites[0].sectnum = 1;
+        assert!(matches!(
+            validate(&map),
+            Err(ValidationError::SpriteWrongSector {
+                sprite: 0,
+                claimed: 1,
+                found: 0
+            })
+        ));
+    }
+
+    #[test]
+    fn a_sprite_on_a_wall_fails() {
+        let mut map = clockwise_room();
+        // East edge. `inside()` counts this as in the sector; it is still the wall.
+        map.sprites[0].x = BuildXy::new(10);
+        assert!(matches!(
+            validate(&map),
+            Err(ValidationError::SpriteOnWall {
+                sprite: 0,
+                x: 10,
+                y: 5,
+                sector: 0
+            })
+        ));
+    }
+
+    #[test]
+    fn a_nuke_button_with_lotag_zero_is_not_an_exit() {
+        let mut map = clockwise_room();
+        map.sprites[0].lotag = 0;
+        assert!(matches!(
+            validate(&map),
+            Err(ValidationError::ExitMalformed {
+                reason: "lotag is 0, so neartag will not find the button",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_sprite_below_the_floor_fails() {
+        let mut map = clockwise_room();
+        map.sprites[0].z = ScaledZ::from_pixels(40);
+        // The floor check in field_defect also rejects this z, but geometry
+        // runs first, so the error is the vertical span, not the fixture.
+        assert!(matches!(
+            validate(&map),
+            Err(ValidationError::SpriteZ { sprite: 0, .. })
         ));
     }
 }

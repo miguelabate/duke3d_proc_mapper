@@ -85,6 +85,29 @@ pub fn signed_area(points: &[(BuildXy, BuildXy)]) -> i64 {
     sum
 }
 
+/// Whether `(x, y)` lies on an edge of `points`, including the endpoints.
+///
+/// `point_in_polygon` counts that point as inside, matching `inside()`. The
+/// validator still rejects it for a sprite: a point on the segment is the wall
+/// itself. Wall-aligned switches sit one unit in front, not on the line.
+/// See `docs/verify.md`.
+pub fn point_on_boundary(x: BuildXy, y: BuildXy, points: &[(BuildXy, BuildXy)]) -> bool {
+    let n = points.len();
+    if n < 2 {
+        return false;
+    }
+    let px = x.get();
+    let py = y.get();
+    for i in 0..n {
+        let (ax, ay) = (points[i].0.get(), points[i].1.get());
+        let next = points[(i + 1) % n];
+        if on_segment(px, py, ax, ay, next.0.get(), next.1.get()) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Whether `(x, y)` lies in the polygon.
 ///
 /// A point on a vertex or an edge counts as inside. That matches `inside()` in
@@ -183,6 +206,15 @@ mod tests {
         assert!(signed_area(&ccw) < 0);
         assert_eq!(clockdir(&cw), Some(ClockDir::Cw));
         assert_eq!(clockdir(&ccw), Some(ClockDir::Ccw));
+    }
+
+    #[test]
+    fn point_on_boundary_is_the_edge_and_not_the_interior() {
+        let rect = clockwise_rect();
+        assert!(point_on_boundary(BuildXy::new(10), BuildXy::new(5), &rect));
+        assert!(point_on_boundary(BuildXy::new(0), BuildXy::new(0), &rect));
+        assert!(!point_on_boundary(BuildXy::new(5), BuildXy::new(5), &rect));
+        assert!(!point_on_boundary(BuildXy::new(11), BuildXy::new(5), &rect));
     }
 
     #[test]

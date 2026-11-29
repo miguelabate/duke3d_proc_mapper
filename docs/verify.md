@@ -252,3 +252,50 @@ Sources consulted 2026-11-28, still under `vendor-ref/eduke32/`. Nothing here wa
 | SPEC.md section 3 | "Coordinate range: about +/-65536 in x/y" | The bound the generator enforces. Recorded as a policy in `docs/decisions.md`, not as an engine reject of larger files. |
 
 The loader does not reject a coordinate outside ±65536. The check in `engine.cpp` around line 1869 that mentions `BXY_MAX` is a draw-time border test on a cross product, not a map-load limit. Generated layouts stay inside the smaller documented bound so Mapster32 can show them without an `editorgridextent` change.
+
+## Milestone 4: nuke button exit
+
+Sources consulted 2026-11-28, still under `vendor-ref/eduke32/`. Nothing here was taken from memory. The only new picnum is `NUKEBUTTON`. Surfaces are still `BRICK` (626).
+
+### What ends a level
+
+| What | Source | Conclusion |
+|---|---|---|
+| Picnum | `source/duke3d/src/names.h` line 96: `#define NUKEBUTTON 142`. Same value in `dnames.h` (`NUKEBUTTON__ = 142`) | The exit sprite is picnum 142. |
+| Use key finds it | `source/duke3d/src/player.cpp` around line 3389: `BUTTON(gamefunc_Open)` sets `SK_OPEN`. `source/duke3d/src/sector.cpp` `P_CheckSectors` around line 3326 runs the use path on that bit, and calls `neartag` with tagsearch `1` and range 1280 (around line 3386) | The player must be aiming at the sprite, within 1280 Build units. tagsearch bit 0 searches lotag only. |
+| `neartag` ignores lotag 0 | `source/build/src/engine.cpp` `neartag` around line 13047: a sprite is considered only when `(tagsearch & 1) && spr->lotag` (or hitag, which tagsearch 1 does not ask for) | The button's lotag must be non-zero or Open does nothing. |
+| Pal 0 ends the level; pal != 0 is a secret warp | `sector.cpp` around line 3499: `ud.secretlevel = (buttonpalette = pal) ? lotag : 0`. `player.cpp` `P_DoFist` around line 4783: if `buttonpalette` is set, warp to `secretlevel - 1`; otherwise `P_EndLevel` | A normal exit has `pal = 0`. Lotag is then not a level number. |
+| Arming also needs a wall with `overpicnum` 0 | `sector.cpp` around line 3483: `P_FindWall` (hitscan, `CLIPMASK0`), then `wallNum >= 0 && wall[wallNum].overpicnum == 0` | The wall the player is facing must have `overpicnum` 0. Our solid walls already do (editor default). `CLIPMASK0` is `((1L)<<16)+1` (`build.h`): sprite mask bit 0, wall mask bit 0. The button must not set `CSTAT_SPRITE_BLOCK`, or the hitscan stops on the sprite and `wallNum` is -1. |
+| Spawn moves it to `STAT_MISC` | `source/duke3d/src/game.cpp` `A_Spawn` around line 1647: `case NUKEBUTTON__` calls `changespritestat(..., STAT_MISC)`. `STAT_MISC` is 5 (`actors.h`). `G_SpawnAllSprites` (`premap.cpp` around line 1283) calls `A_Spawn` for every sprite with `statnum < MAXSTATUS` | The file does not have to store statnum 5. Shipping maps store 0. `MAXSTATUS` is 1024 (`build.h`). |
+| Animation then ends the level | `actors.cpp` `G_MoveMisc` around line 5768: once `t_data[0]` is set, the picnum walks 142, 143, 144, 145 and sets `fist_incs`. `P_DoFist` calls `P_EndLevel` when `fist_incs > 42` and `buttonpalette` is 0 | No extra sprite is required. `t_data` is runtime actor state, not a map field. |
+| Sector lotag 65535 also ends the level | `sector.cpp` `P_CheckSectors` around line 3299: `(uint16_t)lotag == UINT16_MAX` calls `P_EndLevel`. 65534 is a delayed exit. 32767 is a secret room, not an exit | Not used. The milestone asks for the nuke button. Recorded so it is not invented later as the exit. |
+
+### What the shipping maps actually store
+
+Parsed from the user's `DUKE3D.GRP` (not committed) on 2026-11-28. A normal exit (pal 0) is overwhelmingly:
+
+| Field | Value | Why |
+|---|---|---|
+| picnum | 142 | `NUKEBUTTON` |
+| cstat | 80 | bit 4 (`CSTAT_SPRITE_ALIGNMENT_WALL`) + bit 6 (`CSTAT_SPRITE_ONE_SIDED`). A few maps use 16 (wall-aligned, two-sided). 80 is the common one. Bit 0 is clear |
+| pal | 0 | normal exit, not a secret warp. Secret buttons use a non-zero pal (often 14) and a lotag that is a level number |
+| lotag | -1 | non-zero, so `neartag` finds it. A few pal-0 buttons use 32767 instead. -1 is the common normal-exit value. E1L1's button is this |
+| hitag | 0 | not read by the exit path |
+| statnum | 0 | editor `insertsprite` default; the game moves it to `STAT_MISC` |
+| clipdist | 32 | `insert_sprite_common` in `build.cpp` |
+| xrepeat, yrepeat | 16 is most common; 24 is used (E2L9, E3L2, E3L4, E4L2, E4L4, E4L6) | see the height note below |
+| owner, extra | -1, -1 | editor defaults |
+| shade, offsets, velocities | 0 | editor defaults. Shade varies in real maps; 0 is used |
+| position | on a wall, centered, about 8 pixels above the floor | E1L1 sector 111: floorz -54272, button z -56320, difference 2048 = 8 pixels. E1L3 is the same 8 pixels. Distance to the wall is 0 or 1 |
+
+`cstat` bits are the enum in `source/build/include/buildtypes.h`: `CSTAT_SPRITE_BLOCK = 1`, `CSTAT_SPRITE_ALIGNMENT_WALL = 1<<4`, `CSTAT_SPRITE_ONE_SIDED = 1<<6`.
+
+### Why yrepeat is 24, not 16, in our rooms
+
+`spriteheightofsptr` (`engine.cpp` around line 12585) is `(tilesiz[picnum].y * yrepeat) << 2`, plus a y-center shift if `cstat` bit 7 is set. Tile 142 in `TILES000.ART` (inside the GRP, not committed) is 113 by 93, and its `picanm` is 0, so there is no y offset and bit 7 is clear. The sprite's z is the bottom. The hit box runs from `z - height` up to `z`.
+
+Our sectors are the editor default, floor `+(32<<8)`, ceiling `-(32<<8)`. Duke stands at `floor - (40<<8)` = -2048. `neartag` tries that z, then `z + ZOFFSET3` (`8<<8`, `actors.h`) and `z + ZOFFSET2` (`16<<8`). Those three rays are at -2048, 0, and 2048.
+
+A 16-repeat button 8 pixels above the floor has height `(93*16)<<2` = 5952. Its top is at `6144 - 5952` = 192, which is below all three rays. Open would miss it. A 24-repeat button has height `(93*24)<<2` = 8928. Its top is at `6144 - 8928` = -2784, which is above the eye ray and still below the ceiling (-8192). All three rays hit. 24 is a repeat the shipping maps use; it is not a guessed tile number.
+
+The button sits 1 Build unit in front of the wall, not on the segment. Official maps sit at distance 0 or 1. Mapster32's `correct_ornamented_sprite` (`build.cpp` around line 2285) places a wall-aligned ornament at the hitscan point, then if `inside()` is not 1, nudges it one unit along the inward normal (`x -= ksgn(dy)`, `y += ksgn(dx)`). `inside()` (`engine.cpp` around line 12442) returns 1 immediately only for a wall *vertex* (`EXACTLY_ON_WALL_POINT`). A midpoint on a horizontal edge of a rectangular sector is not inside, so the 1-unit nudge is required there to keep `sectnum` valid. Distance 0 would sit on the segment; the validator still rejects that (a point on the wall is the wall itself), and a sprite on the wall line can z-fight. 1 unit matches the editor nudge, stays inside the sector, and is visually flush. An earlier 128-unit inset (an eighth of a tile) floated in front of the wall (Mike's playtest of `m4_seed1.map`, 2026-11-29). `P_FindWall` still hits the wall behind the button: the sprite does not set `CSTAT_SPRITE_BLOCK`. `neartag`'s range is 1280 and Duke's `clipdist` is 164, so Open still reaches it. The 8-pixel z and yrepeat 24 are unchanged; they are about the standing use-ray, not the xy inset. Recorded in `docs/decisions.md`.

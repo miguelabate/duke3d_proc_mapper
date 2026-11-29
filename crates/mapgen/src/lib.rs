@@ -3,11 +3,14 @@
 //! Milestone 1 is the map reader/writer and one hand-built room. Milestone 2
 //! joins two rooms with a corridor and reciprocal portals. Milestone 3 places
 //! rooms with a BSP and connects them by a spanning tree plus extra loops.
-//! Later milestones add decoration and catalogs. Nothing in this crate reads
-//! the filesystem except [`mapfile`].
+//! Milestone 4 adds the header start's exit: a nuke-button sprite in the
+//! farthest room, and the validator checks that go with it. Later milestones
+//! add decoration and catalogs. Nothing in this crate reads the filesystem
+//! except [`mapfile`].
 
 #![deny(unsafe_code)]
 
+pub mod exit;
 pub mod fixture;
 pub mod geometry;
 pub mod layout;

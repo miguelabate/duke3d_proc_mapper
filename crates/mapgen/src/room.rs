@@ -2,8 +2,11 @@
 //!
 //! No RNG. The same function always returns the same bytes. There is no
 //! `APLAYER` sprite: Duke inserts that sprite from the header at level load
-//! (`premap.cpp` `G_ResetAllPlayers`).
+//! (`premap.cpp` `G_ResetAllPlayers`). The level exit is a nuke button on the
+//! wall the start is facing. With one room, every wall is the same distance
+//! from the center, and the facing tie-break picks the east wall.
 
+use crate::exit::{self, PlaceError};
 use crate::fixture::BRICK;
 use crate::mapfile::{
     Map, PlayerStart, Sector, Wall, CSTAT_WALL_BLOCK, CSTAT_WALL_BLOCK_HITSCAN, EXTRA_NONE,
@@ -37,12 +40,12 @@ const ROOM_TILES: i32 = 8;
 /// screen space (+X right, +Y down). The player start is the header, at the
 /// center, at standing eye height, facing +X (angle 0).
 pub fn single_room() -> Result<Map, ValidationError> {
-    let map = build_room();
+    let map = build_room().map_err(|err| ValidationError::ExitPlacement(err.to_string()))?;
     validate::validate(&map)?;
     Ok(map)
 }
 
-fn build_room() -> Map {
+fn build_room() -> Result<Map, PlaceError> {
     let half = BuildXy::from_tiles(TileCount::new(ROOM_TILES / 2));
     let h = half.get();
     // Clockwise when +Y is down: top-left, top-right, bottom-right, bottom-left.
@@ -93,8 +96,19 @@ fn build_room() -> Map {
     // Standing eye height: floor minus Duke's floorzoffset. With the editor
     // default floor at +32 pixels, that is -8 pixels, still above the ceiling.
     let start_z = ScaledZ::from_pixels(EDITOR_HALF_HEIGHT_PIXELS - STANDING_OFFSET_PIXELS);
+    // One room, so this is the exit room. Facing +X breaks the equal-distance
+    // tie onto the east wall. The button faces back into the room.
+    let exit = exit::place_in_sector(
+        &walls,
+        0,
+        walls.len() as i16,
+        floor_z,
+        0,
+        (BuildXy::new(0), BuildXy::new(0)),
+        (1, 0),
+    )?;
 
-    Map {
+    Ok(Map {
         version: MAP_VERSION,
         start: PlayerStart {
             x: BuildXy::new(0),
@@ -132,8 +146,8 @@ fn build_room() -> Map {
             extra: EXTRA_NONE,
         }],
         walls,
-        sprites: Vec::new(),
-    }
+        sprites: vec![exit],
+    })
 }
 
 /// Length of an axis-aligned wall. v1 geometry is axis-aligned, so this is
@@ -172,10 +186,19 @@ mod tests {
         assert_eq!(map.version, MAP_VERSION);
         assert_eq!(map.sectors.len(), 1);
         assert_eq!(map.walls.len(), 4);
-        assert!(
-            map.sprites.is_empty(),
-            "single-player start is the header, not a sprite"
+        assert_eq!(
+            map.sprites.len(),
+            1,
+            "the exit is a sprite; the start is not"
         );
+        assert_eq!(map.sprites[0].picnum, crate::fixture::NUKEBUTTON);
+        assert_ne!(map.sprites[0].picnum.get(), 1405, "no APLAYER sprite");
+        // East wall, inset 1, facing back into the room. The player at the
+        // origin is looking at it (angle 0).
+        assert_eq!(map.sprites[0].x.get(), 4096 - crate::exit::EXIT_WALL_INSET);
+        assert_eq!(map.sprites[0].y.get(), 0);
+        assert_eq!(map.sprites[0].ang, 1024);
+        assert_eq!(map.sprites[0].sectnum, 0);
         assert_eq!(map.start.sector, 0);
         assert_eq!(map.start.x.get(), 0);
         assert_eq!(map.start.y.get(), 0);
@@ -209,8 +232,9 @@ mod tests {
         let first = single_room().unwrap().write_bytes().unwrap();
         let second = single_room().unwrap().write_bytes().unwrap();
         assert_eq!(first, second);
-        // Header + count + sector + count + 4 walls + count + no sprites.
-        let expected = HEADER_BYTES + 2 + SECTOR_BYTES + 2 + 4 * WALL_BYTES + 2;
+        // Header + count + sector + count + 4 walls + count + one exit sprite.
+        let expected =
+            HEADER_BYTES + 2 + SECTOR_BYTES + 2 + 4 * WALL_BYTES + 2 + crate::mapfile::SPRITE_BYTES;
         assert_eq!(first.len(), expected);
         assert_eq!(&first[0..4], &7i32.to_le_bytes());
         assert_eq!(
