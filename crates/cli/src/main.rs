@@ -3,9 +3,11 @@
 //! Milestone 1 exposes `generate-room`. Milestone 2 adds `generate-two-rooms`.
 //! Milestone 3 adds `generate`: a seeded BSP layout of rooms and corridors.
 //! Milestone 5 adds optional catalog loading on `generate`. The library parses
-//! the text; this binary reads the files. `init-catalog` is milestone 6.
+//! the text; this binary reads the files. Milestone 6 adds `init-catalog`,
+//! which writes a draft catalog instead of a map.
 
 mod catalog_io;
+mod init_catalog;
 
 use std::path::PathBuf;
 
@@ -100,6 +102,51 @@ enum Command {
         /// Output `.map` path. Parent directories are created.
         #[arg(long)]
         out: PathBuf,
+    },
+    /// Write a draft catalog from `names.h` instead of a map.
+    ///
+    /// Every drafted entry is `reviewed = false` and `shareware = "unknown"`
+    /// unless a shareware map contained that picnum. Names that do not match
+    /// a CON enemy or a pattern go to `unclassified.toml`. Without
+    /// `--harvest-maps`, the theme is a placeholder skeleton (`picnum` is
+    /// omitted; tile 0 is not used as a TODO). `generate` still uses the
+    /// fixture tiles unless `--catalog` is passed, and it refuses a catalog
+    /// that still has placeholders.
+    InitCatalog {
+        /// `names.h` to parse. Required. Every `#define NAME <decimal>` becomes a row.
+        #[arg(long)]
+        names_h: PathBuf,
+        /// Directory to write the draft catalog into. Created if needed.
+        #[arg(long)]
+        out: PathBuf,
+        /// CON file to scan for `actor` / `useractor`. Repeat for more than one.
+        #[arg(long, action = clap::ArgAction::Append)]
+        con: Vec<PathBuf>,
+        /// Map file or directory of `.map` files. Textures become a theme
+        /// named after the file. Repeat to pass more than one path.
+        #[arg(long, action = clap::ArgAction::Append)]
+        harvest_maps: Vec<PathBuf>,
+        /// Map file or directory harvested the same way, and any picnum that
+        /// appears is marked `shareware = true`. Absence stays `"unknown"`.
+        #[arg(long, action = clap::ArgAction::Append)]
+        shareware_maps: Vec<PathBuf>,
+        /// Name of the placeholder theme written when no harvested map uses it.
+        #[arg(long, default_value = "default")]
+        theme_name: String,
+        /// Name-pattern table. Default: search upward for `data/name-patterns.toml`.
+        #[arg(long)]
+        patterns: Option<PathBuf>,
+        /// Keep existing rows and append names that are not already present.
+        /// Never rewrites a `reviewed = true` entry.
+        #[arg(long)]
+        merge: bool,
+        /// Replace existing output files. Ignored for row updates when `--merge`
+        /// is also set: merge still keeps existing rows.
+        #[arg(long)]
+        force: bool,
+        /// Print the files and the summary. Do not create the output directory.
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -198,6 +245,29 @@ fn main() -> Result<()> {
             let map = mapgen::two_rooms().context("the two-room map failed validation")?;
             write_map(&out, &map, "two rooms joined by a corridor, no seed")
         }
+        Command::InitCatalog {
+            names_h,
+            out,
+            con,
+            harvest_maps,
+            shareware_maps,
+            theme_name,
+            patterns,
+            merge,
+            force,
+            dry_run,
+        } => init_catalog::run(&init_catalog::InitArgs {
+            names_h,
+            out,
+            con,
+            harvest_maps,
+            shareware_maps,
+            theme_name,
+            patterns,
+            merge,
+            force,
+            dry_run,
+        }),
     }
 }
 

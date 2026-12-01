@@ -220,3 +220,35 @@ No new map to play. `generate` without `--catalog` is unchanged, and `generate -
 - [ ] Tiers, weights, clearance, and room types are drafts. Correct them and set `reviewed = true` only after that check.
 
 Do not invent a playtest for this milestone. The maps are the milestone 4 maps.
+
+## Catalog draft (`init-catalog`, milestone 6)
+
+No new map to play. `generate` without `--catalog` is unchanged. A catalog this command writes is a draft: `generate` loads it in strict mode and refuses it while placeholders and gaps remain. This checklist is a catalog review, not a playtest.
+
+From the repo root. `--dry-run` prints the files and does not write. Do not point `--out` at the shipped `catalogs/` unless you mean to replace it (`--force`) or append (`--merge`).
+
+```sh
+cargo run -p cli -- init-catalog \
+  --names-h vendor-ref/eduke32/source/duke3d/src/names.h \
+  --con /path/to/GAME.CON \
+  --out out/draft-catalog \
+  --dry-run
+```
+
+`GAME.CON` is not in the source checkout. Pass the CON files from your game data if you have them. Without `--con`, `enemies.toml` stays empty: a name is an enemy only when CON marks `useractor` enemy or enemystayput. The pattern table is `data/name-patterns.toml`.
+
+```sh
+cargo run -p cli -- init-catalog \
+  --names-h vendor-ref/eduke32/source/duke3d/src/names.h \
+  --out out/draft-catalog
+```
+
+Then open Mapster32's tile selector (same `-j` GRP folder as the other checks) and review the drafted files. `out/` is git-ignored.
+
+Checklist:
+
+- [ ] Enemies, pickups, and decor look like what the file claims. A mismatch stays `reviewed = false`. Do not guess a replacement picnum in code; fix the row or move it to `unclassified.toml`.
+- [ ] Tiers, weights, clearance, room types, placement, and `blocking` are drafts. The health buckets and the 512-unit clearance are generator policy, not actor data from `GAME.CON`. Correct them.
+- [ ] `shareware` is `"unknown"` unless a map passed as `--shareware-maps` contained that picnum. Set `true` or `false` from a shareware GRP. Absence in the files you harvested is not proof.
+- [ ] Placeholder textures have no picnum. Fill wall, floor, ceiling, and door tiles, or harvest your own maps (`--harvest-maps`) and still fill the door: harvest does not guess a door lotag. `picnum = 0` is a real tile, not a blank to fill.
+- [ ] Set `reviewed = true` only after that check. `generate --catalog out/draft-catalog --strict-catalog` should then be the command that proves the catalog is strict-valid. It still will not retexture the map (milestone 8).

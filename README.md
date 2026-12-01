@@ -1,6 +1,6 @@
 # duke3d_proc_mapper
 
-A Rust library and CLI that writes Build **version 7** `.map` files for Duke Nukem 3D (Mapster32 / EDuke32). Milestone 1 is the map reader/writer and one hand-built room. Milestone 2 is two rooms joined by a corridor with reciprocal portals. Milestone 3 is a seeded BSP layout: rectangular rooms, a spanning tree of corridors, and optional extra loops. Milestone 4 adds the level exit: generated maps include a header player start and a nuke-button sprite in the farthest room. Milestone 5 loads a catalog (textures, enemies, pickups, decor) and validates it. The default generate path still uses the verified fixture and does not read `catalogs/`.
+A Rust library and CLI that writes Build **version 7** `.map` files for Duke Nukem 3D (Mapster32 / EDuke32). Milestone 1 is the map reader/writer and one hand-built room. Milestone 2 is two rooms joined by a corridor with reciprocal portals. Milestone 3 is a seeded BSP layout: rectangular rooms, a spanning tree of corridors, and optional extra loops. Milestone 4 adds the level exit: generated maps include a header player start and a nuke-button sprite in the farthest room. Milestone 5 loads a catalog (textures, enemies, pickups, decor) and validates it. Milestone 6 drafts a catalog from `names.h` (`init-catalog`). The default generate path still uses the verified fixture and does not read `catalogs/`.
 
 The design is in [SPEC.md](SPEC.md). Agent rules are in [AGENTS.md](AGENTS.md).
 
@@ -59,5 +59,22 @@ That loads `catalogs/` in strict mode, prints any `reviewed = false` warnings to
 - `unclassified.toml`, if present, is ignored.
 
 `--theme`, `--shareware`, `--strict-catalog`, and `--names-h` require `--catalog`.
+
+## Draft a catalog
+
+```sh
+cargo run -p cli -- init-catalog \
+  --names-h vendor-ref/eduke32/source/duke3d/src/names.h \
+  --out out/draft-catalog \
+  --dry-run
+```
+
+`--dry-run` prints the files and a summary and does not write. Drop `--dry-run` to write `themes.toml`, `enemies.toml`, `pickups.toml`, `decor.toml`, `unclassified.toml`, and `names.resolved.toml`. The command does not read or replace the shipped `catalogs/` unless you pass that directory as `--out`.
+
+- `--con` (repeatable) marks enemies from `useractor` enemy / enemystayput. Without it, `enemies.toml` is empty. A classic `actor` is not treated as an enemy.
+- Patterns live in `data/name-patterns.toml` (or `--patterns`). Names that match nothing go to `unclassified.toml`. The tool does not guess a category.
+- `--harvest-maps` / `--shareware-maps` read maps you supply (a file or a directory of `.map` files). They are not committed. A shareware map sets `shareware = true` on picnums it contains. Anything it does not contain stays `"unknown"`.
+- Every drafted row is `reviewed = false`. `--merge` keeps existing rows and appends new names. It does not rewrite a `reviewed = true` row. `--force` replaces the output files. Without one of those, an existing output file is an error.
+- `generate` still uses the fixture tiles unless you pass `--catalog`. A draft catalog fails that strict load until placeholders are filled. See [docs/needs-human-check.md](docs/needs-human-check.md).
 
 How to load a generated file in EDuke32 and Mapster32 is in [docs/needs-human-check.md](docs/needs-human-check.md). Field layouts and the tile numbers are in [docs/verify.md](docs/verify.md).
