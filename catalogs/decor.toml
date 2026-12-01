@@ -1,0 +1,13 @@
+# Decor for the milestone 5 catalog. TREE1 is a standable sprite that blocks
+# movement (docs/verify.md). Placement, weight, and clearance are drafts.
+
+[[decor]]
+name = "TREE1"
+group = "fixture"
+placement = "scatter"
+weight = 5
+clearance = 256
+blocking = true
+shareware = "unknown"
+reviewed = false
+source = "names.h:262"

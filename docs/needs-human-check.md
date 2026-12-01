@@ -210,3 +210,13 @@ Checklist, for the same maps:
 - [ ] One sprite, picnum 142 (`NUKEBUTTON`), `cstat` 80, `pal` 0, `lotag` -1, `hitag` 0, `statnum` 0. It sits just in front of a solid wall, not in a doorway and not in the void.
 - [ ] In the tile selector, tile 142 looks like the nuke button. If it does not, record that; do not guess a replacement in code.
 - [ ] Red walls are only at intended portals. The button's wall is white (solid), not red, and its `overpicnum` is 0.
+
+## Catalog loader (milestone 5)
+
+No new map to play. `generate` without `--catalog` is unchanged, and `generate --catalog catalogs/` writes the same fixture tiles. The catalog is data for later milestones. A human still has to check it before `reviewed` or `shareware` can be set:
+
+- [ ] In Mapster32's tile selector, confirm the shipped names look like what the catalog claims: `BRICK` 626 as a surface, `LIZTROOP` / `PIGCOP` / `LIZMAN` as enemies, the six pickups, and `TREE1` as decor. The loader does not place them.
+- [ ] Set `shareware` from a shareware GRP. Absence in this checkout is not evidence; the files say `"unknown"` on purpose.
+- [ ] Tiers, weights, clearance, and room types are drafts. Correct them and set `reviewed = true` only after that check.
+
+Do not invent a playtest for this milestone. The maps are the milestone 4 maps.

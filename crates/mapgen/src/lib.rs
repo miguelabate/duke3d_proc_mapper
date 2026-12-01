@@ -4,12 +4,14 @@
 //! joins two rooms with a corridor and reciprocal portals. Milestone 3 places
 //! rooms with a BSP and connects them by a spanning tree plus extra loops.
 //! Milestone 4 adds the header start's exit: a nuke-button sprite in the
-//! farthest room, and the validator checks that go with it. Later milestones
-//! add decoration and catalogs. Nothing in this crate reads the filesystem
+//! farthest room, and the validator checks that go with it. Milestone 5 loads
+//! catalogs from text the caller already read; it does not place sprites or
+//! change the fixture tiles. Nothing in this crate reads the filesystem
 //! except [`mapfile`].
 
 #![deny(unsafe_code)]
 
+pub mod catalog;
 pub mod exit;
 pub mod fixture;
 pub mod geometry;

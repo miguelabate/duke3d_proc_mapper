@@ -1,0 +1,70 @@
+# Pickups for the milestone 5 catalog. One entry per kind, so a strict load
+# cannot dead-end. Classification is from Mapster32's item counters and the
+# access-card palette switch (docs/verify.md). Weights and room_types are drafts.
+
+[[pickup]]
+name = "SHOTGUNAMMO"
+kind = "ammo"
+weight = 8
+scarcity_with_difficulty = true
+room_types = ["treasure", "monster_den", "corridor"]
+unique_per_map = false
+shareware = "unknown"
+reviewed = false
+source = "names.h:57"
+
+[[pickup]]
+name = "SHOTGUNSPRITE"
+kind = "weapon"
+weight = 4
+scarcity_with_difficulty = false
+room_types = ["treasure", "secret"]
+unique_per_map = false
+shareware = "unknown"
+reviewed = false
+source = "names.h:42"
+
+[[pickup]]
+name = "COLA"
+kind = "health"
+weight = 8
+scarcity_with_difficulty = true
+room_types = ["treasure", "empty", "corridor"]
+unique_per_map = false
+shareware = "unknown"
+reviewed = false
+source = "names.h:58"
+
+[[pickup]]
+name = "SHIELD"
+kind = "armor"
+weight = 4
+scarcity_with_difficulty = true
+room_types = ["treasure", "secret"]
+unique_per_map = false
+shareware = "unknown"
+reviewed = false
+source = "names.h:61"
+
+[[pickup]]
+name = "ACCESSCARD"
+kind = "key"
+weight = 1
+scarcity_with_difficulty = false
+room_types = ["key_room", "treasure"]
+key_color = "blue"
+unique_per_map = true
+shareware = "unknown"
+reviewed = false
+source = "names.h:66"
+
+[[pickup]]
+name = "STEROIDS"
+kind = "powerup"
+weight = 2
+scarcity_with_difficulty = false
+room_types = ["treasure", "secret"]
+unique_per_map = false
+shareware = "unknown"
+reviewed = false
+source = "names.h:62"
