@@ -356,3 +356,52 @@ Tiers, weights, clearance, and `room_types` in the shipped catalog are not in th
 ### Skill filter, not applied
 
 `game.cpp` `A_Spawn` around line 2103 hides an actor when `pSprite->lotag > ud.player_skill`. That is the engine's skill filter. The catalog's `min_difficulty` is not written into `lotag` in this milestone, and the mapping from `--difficulty` 1–5 onto `ud.player_skill` is not decided here. Recorded so it is not invented as a picnum or a lotag.
+
+## Milestone 6: `init-catalog` names, CON, and patterns
+
+Sources consulted 2026-11-30, still under `vendor-ref/eduke32/`. Nothing here was taken from memory. No new picnum, lotag, or hitag was introduced on the generate path. The draft catalog's tile numbers are the ones `names.h` or a harvested map already contained.
+
+`GAME.CON` / `DEFS.CON` / `USER.CON` are not in this checkout. Actor syntax was taken from the parser, not from a CON file we do not have. Tests use synthetic snippets.
+
+### `names.h` line format
+
+Confirmed again, same file as milestone 5: `#define NAME <decimal>`, blank lines, `//` comments, a leading `/* */` block. No hex, no expressions, no other preprocessor directive. 772 defines, no duplicate picnums (checked by listing the file, not by guessing). The parser from milestone 5 is reused.
+
+### CON `actor` / `useractor`
+
+| What | Source | Conclusion |
+|---|---|---|
+| Keywords | `source/duke3d/src/gamedef.cpp` `vm_keywords[]` (the table that starts around line 149). `hash_add(&h_keywords, ...)` around line 6636. Copied to `data/con-keywords.txt`. | `actor`, `useractor`, `strength`, `enda`, `define`, `#define`, `include` are keywords. `hash_find` (`source/build/src/hash.cpp`) compares with `Bstrcmp`, so the engine match is case-sensitive on the lowercase spellings. This tool accepts either case. Recorded in `docs/decisions.md`. |
+| Header shape | `gamedef.cpp` `CON_ACTOR` / `CON_USERACTOR` around line 3195. `C_GetKeyword() != -1` ends the header. Slot 0 is a define (`C_GetNextValue(LABEL_DEFINE)`). | `useractor <type> <tile> [strength] ...` and `actor <tile> [strength] ...`. The first header value that resolves is strength. |
+| Strength meaning | `game.cpp` around line 4151: `[0]=strength`. `CON_STRENGTH` around line 3450 reads one define. | A `strength` command in the body overrides the positional number when the value is a decimal or a `define`. |
+| Enemy bits | `actors.h` `uactortypes_t`: `notenemy`, `enemy`, `enemystayput` (0, 1, 2). `gamedef.cpp` around line 3236 warns that the type must be 0, 1, 2 or those with 4 added. Around line 3265: bit 0 sets `SFLAG_BADGUY`, bit 1 sets `SFLAG_BADGUY` and `SFLAG_BADGUYSTAYPUT`, bit 2 of the low check is invalid (`j & 3 == 3`), and `j > 6` is invalid. | Types 1, 2, 5, 6 are enemies. 0 and 4 are not. 3 and 7 are errors. The three names are accepted because that warning names them. A `define` of the same name wins. `enemy+4` is not evaluated. |
+| Classic `actor` | The same case sets the badguy flags only when `tw == CON_USERACTOR`. | `actor` is not an enemy signal. |
+| `eventloadactor` | Same case, then `continue` before the flag assignment (around line 3254). | Parsed only far enough to skip the header. Not an enemy. |
+| `define` | `CON_DEFINE` around line 2876. A conflicting redefinition warns and keeps the old value. | Decimal or another define. Expressions are rejected. First value wins. |
+| Strings and comments | Quote skip around line 6052: a `"` ends at the next `"`, no backslash escape. | `//` and `/* */` are skipped. A quoted word is not an actor. |
+| Includes | `include`, `#include`, `includedefault`, `includeoptional` are keywords. | Not followed. The warning names the path so the user can pass `--con`. |
+
+`A_InitEnemyFlags` in `game.cpp` (around line 6125) hardcodes a Duke enemy list. That list is not used. The spec says CON is the signal, and copying that array into the catalog would classify names the user's CON did not mark.
+
+### Patterns checked against `names.h`
+
+Each row is a pattern in `data/name-patterns.toml`. "Matches" is every name in the pinned `names.h` that the pattern hits after `exclude`. Classification sources are cited. A name not in this table is unclassified on purpose.
+
+| Pattern | Matches after exclude | Why this class | Why the exclude or the tight match |
+|---|---|---|---|
+| contains `AMMO`, exclude `AMMOBOX` | `FREEZEAMMO`, `AMMO`, `BATTERYAMMO`, `DEVISTATORAMMO`, `RPGAMMO`, `GROWAMMO`, `CRYSTALAMMO`, `HBOMBAMMO`, `AMMOLOTS`, `SHOTGUNAMMO`, `FLAMETHROWERAMMO` | Ammo. `astub.cpp` around line 1068 lists the counter names. `game.cpp` `A_Spawn` around line 2211 fallthrough includes them, including `AMMOLOTS` and `FLAMETHROWERAMMO`. | `AMMOBOX` (31) is drawn as a HUD box in `sbar.cpp` around line 750, not spawned as a pickup. |
+| contains `HEALTH`, exclude `HEALTHBOX` | `ATOMICHEALTH` | Health. `astub.cpp` "Atom" and the same `A_Spawn` group. | `HEALTHBOX` is the HUD box (`sbar.cpp` around line 740). |
+| exact `COLA`, `FIRSTAID`, `SIXPAK` | those three | Health. `astub.cpp` around line 1032 and the same spawn group. | contains `COLA` also hits `COLAMACHINE` and `COLAMACHINEBROKE` (names.h lines 354–355), which are not in that spawn group. contains `AID` also hits `FIRSTAID_ICON`. |
+| contains `ARMOR` | none in the pinned file | Armor, if a later `names.h` uses the substring. | The spec's example substring is not in this file. Recorded so it is not invented as a picnum. |
+| exact `SHIELD` | `SHIELD` | Armor. `astub.cpp` "Shields" and the spawn group. | No `ARMOR` name to hang it on. |
+| exact `ACCESSCARD`, `key_color = blue` | `ACCESSCARD` | Key. `gameexec.cpp` `GET_ACCESS` and the palette table in the milestone 5 section (pal 0 is blue). | contains `ACCESS` also hits `ACCESSSWITCH`, `ACCESSSWITCH2`, `ACCESS_ICON`, `HANDHOLDINGACCESS`. Those are not the key pickup. |
+| suffix `SPRITE`, exclude `FANSPRITE`, `LIZTROOPDSPRITE`, `OCTADEADSPRITE`, `PIGCOPDEADSPRITE`, `LIZMANDEADSPRITE`, `PLUTOPAKSPRITE` | `FIRSTGUNSPRITE`, `CHAINGUNSPRITE`, `RPGSPRITE`, `FREEZESPRITE`, `SHRINKERSPRITE`, `TRIPBOMBSPRITE`, `SHOTGUNSPRITE`, `DEVISTATORSPRITE`, `FLAMETHROWERSPRITE` | Weapon. `astub.cpp` weapon count around line 1054, and the spawn group. `FLAMETHROWERSPRITE` is in that group behind the World Tour check. | The excluded names end in `SPRITE` and are not weapon pickups. `FANSPRITE` is decor (below). |
+| exact `HEAVYHBOMB` | `HEAVYHBOMB` | Weapon. `astub.cpp` "Pipe Bomb". `game.cpp` `A_Spawn` around line 2160. | Does not match the `SPRITE` suffix. |
+| exact `STEROIDS`, `AIRTANK`, `JETPACK`, `HEATSENSOR`, `BOOTS`, `HOLODUKE` | those six | Powerup. `astub.cpp` inventory around line 1042. Same spawn group. `APLAYER` is in that inventory list and is not a pickup (multiplayer start, a v1 non-goal). | contains `JETPACK` also hits `LIZTROOPJETPACK` and `JETPACK_ICON`. The other names have `_ICON` HUD tiles. |
+| contains `TREE` | `TREE1`, `TREE2` | Decor, blocking. `game.cpp` `A_Spawn` around line 2306 sets `cstat = 257`. | No other `TREE` name. |
+| contains `CHAIR`, exclude `BROKENCHAIR` | `CHAIR1`, `CHAIR2`, `CHAIR3` | Decor, blocking. Same function around line 2553, `cstat \|= 257`. | `BROKENCHAIR` is assigned in `sector.cpp` around line 2361 when a chair breaks. It is not in that `cstat` list, so it is a separate row with `blocking = false`. |
+| contains `BOTTLE` | `BOTTLE1`–`BOTTLE8`, `BOTTLE10`–`BOTTLE19` | Decor, blocking. Same `cstat \|= 257` group. `BOTTLE9` is not in `names.h`. | Every `BOTTLE` name in the file is in that case list. |
+| contains `BARREL`, exclude `GUNPOWDERBARREL`, `EXPLODINGBARREL2` | `NUKEBARREL`, `NUKEBARRELDENTED`, `NUKEBARRELLEAKED`, `EXPLODINGBARREL`, `FIREBARREL` | Decor, not blocking. `A_Spawn` around line 2352 sets `clipdist` and falls. It does not set `cstat` 257. | `GUNPOWDERBARREL` is only a `names.h` define. `EXPLODINGBARREL2` is only in `dnames.cpp`. Neither has a spawn case found in `source/duke3d/src/*.cpp`. |
+| prefix `CANWITHSOMETHING` | `CANWITHSOMETHING` and `2`/`3`/`4` | Decor, not blocking. Same barrel fallthrough. | contains `CAN` also hits `CANNON` and `MUSICANDSFX`. |
+| exact `RUBBERCAN`, `WOODENHORSE`, `FIREVASE`, `HORSEONSIDE` | those names | Decor, not blocking. Same fallthrough. | Not a shared substring that stays inside the set. |
+| exact `TIRE`, `CONE`, `BOX`, `TOILET`, `STALL`, `FANSPRITE` | those names | Decor, blocking. `TIRE`/`CONE`/`BOX` are the `cstat = 257` group with `TREE`. `TOILET`/`STALL` set `cstat \|= 257` around line 2344. `FANSPRITE` is in the `cstat \|= 257` group around line 2611. | Exact, so `STALLBROKE` and `TOILETWATER` stay unclassified. They were not in the cited case lists. |

@@ -1,0 +1,30 @@
+# Draft catalog written by duke3d-mapgen init-catalog.
+# file: enemies.toml
+# tool-version: 0.1.0
+# inputs: names.h="names.h"; con="actors.con"; patterns="patterns.toml"; harvest=(none); shareware=(none); theme="default"
+# provenance: names.h #define lines; CON actor/useractor (gamedef.cpp); name-pattern table. Date-free: no clock and no entropy.
+# Drafted entries are reviewed = false. shareware is "unknown" unless a shareware map contained the picnum.
+# Do not use picnum = 0 as a TODO. Placeholder textures omit picnum and set placeholder = true.
+# generate applies the strict catalog rules and refuses placeholders until they are filled.
+
+[[enemy]]
+name = "ENEMYAMMO"
+tier = 4
+min_difficulty = 4
+weight = 1
+clearance = 512
+room_types = ["monster_den", "trap"]
+shareware = "unknown"
+reviewed = false
+source = "con:actors.con:5"
+
+[[enemy]]
+name = "LIZTROOP"
+tier = 1
+min_difficulty = 1
+weight = 1
+clearance = 512
+room_types = ["monster_den", "trap"]
+shareware = "unknown"
+reviewed = false
+source = "con:actors.con:1"
