@@ -9,6 +9,23 @@ Local check, 2026-11-27: a throwaway C program included
 40 / 32 / 44. Offsets matched the tables below. That program is not part of
 the build.
 
+## Reference checkout
+
+The checkout these sources were read from is `vendor-ref/eduke32`. It is
+git-ignored and is never committed; there is no submodule entry. Recreate it
+with `scripts/init-vendor-ref.sh`.
+
+| What | Value |
+|---|---|
+| Upstream | `https://voidpoint.io/terminx/eduke32.git` |
+| Pinned commit | `0baaeaab4d4169e6842a45002298b4458aff49a0` |
+| Script | `scripts/init-vendor-ref.sh` |
+| Local check, 2026-12-01 | `git -C vendor-ref/eduke32 rev-parse HEAD` returned the pinned SHA above |
+
+Line numbers and paths in this file refer to that commit, not to a floating
+upstream branch. Do not commit anything under `vendor-ref/`: the script
+manages that ignored directory and leaves untracked local files alone.
+
 ## Map version, header, endianness, limits
 
 | What | Source | Conclusion |

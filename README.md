@@ -15,6 +15,21 @@ cargo fmt --all -- --check
 
 Real v7 maps dropped in `fixtures/local/` (git-ignored) are round-tripped by the tests. The test skips that check when the folder is absent. Do not commit GRP, ART, or official map files.
 
+## Reference checkout (`vendor-ref/`)
+
+The engine constants in [docs/verify.md](docs/verify.md) were read from EDuke32's source. To create or refresh that checkout at the pinned commit:
+
+```sh
+scripts/init-vendor-ref.sh
+```
+
+- Upstream: `https://voidpoint.io/terminx/eduke32.git`
+- Pinned commit: `0baaeaab4d4169e6842a45002298b4458aff49a0`
+
+`vendor-ref/` is git-ignored (see `.gitignore`) and is never committed, and there is no submodule entry for it: it is a read-only third-party reference, not part of the build.
+
+The script is idempotent. It does nothing when the checkout is already at the pin, keeps untracked files (such as a local build), and refuses to discard tracked changes or replace a directory that is not a git checkout unless you pass `--force`. It fetches the pinned commit shallowly when the server allows it and falls back to a full fetch otherwise. `EDUKE32_URL`, `EDUKE32_COMMIT`, and `VENDOR_DIR` override the defaults. Its offline tests run with `bash scripts/init-vendor-ref.test.sh`.
+
 ## Generate the milestone 1 room
 
 ```sh
