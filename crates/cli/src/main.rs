@@ -150,6 +150,11 @@ enum Command {
         /// appears is marked `shareware = true`. Absence stays `"unknown"`.
         #[arg(long, action = clap::ArgAction::Append)]
         shareware_maps: Vec<PathBuf>,
+        /// Directory of ART files or explicit `TILES*.ART` files. Harvests
+        /// `tilesiz[picnum].y` into `tile_height` for drafted decor rows.
+        /// User-supplied files only; no ART/GRP is committed.
+        #[arg(long, action = clap::ArgAction::Append)]
+        art: Vec<PathBuf>,
         /// Name of the placeholder theme written when no harvested map uses it.
         #[arg(long, default_value = "default")]
         theme_name: String,
@@ -304,6 +309,7 @@ fn main() -> Result<()> {
             con,
             harvest_maps,
             shareware_maps,
+            art,
             theme_name,
             patterns,
             merge,
@@ -315,6 +321,7 @@ fn main() -> Result<()> {
             con,
             harvest_maps,
             shareware_maps,
+            art,
             theme_name,
             patterns,
             merge,

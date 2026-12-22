@@ -23,6 +23,8 @@
 //! Struct sizes are asserted by the mapfile tests; this function checks the
 //! counts and the geometry those bytes describe.
 
+use std::collections::BTreeMap;
+
 use crate::exit;
 use crate::fixture::NUKEBUTTON;
 use crate::geometry::{clockdir, point_in_polygon, point_on_boundary, ClockDir};
@@ -31,6 +33,17 @@ use crate::mapfile::{
 };
 use crate::populate::MIN_SPRITE_SPACING;
 use crate::portals::{self, PortalError};
+
+/// Extra facts the validator needs that are not stored in a v7 map.
+///
+/// `tile_heights` maps a sprite picnum to its ART pixel height
+/// (`tilesiz[picnum].y`). It lets the ceiling-clearance check know the
+/// rendered height of decor without hardcoding game asset numbers. The
+/// generator builds it from the loaded catalog's decor entries.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ValidationContext<'a> {
+    pub tile_heights: Option<&'a BTreeMap<i16, u32>>,
+}
 
 /// Why a map failed the milestone 1 checks.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -148,6 +161,15 @@ pub enum ValidationError {
     },
     #[error("sprites {a} and {b} are closer than the minimum spacing of {min} Build units")]
     SpriteSpacing { a: usize, b: usize, min: i32 },
+    #[error(
+        "sprite {sprite} rendered top z {top} pokes above sector {sector} ceiling z {ceiling_z}"
+    )]
+    SpriteCeilingClearance {
+        sprite: usize,
+        sector: usize,
+        top: i64,
+        ceiling_z: i32,
+    },
     #[error("map has no level exit (a NUKEBUTTON sprite the player can use)")]
     MissingExit,
     #[error("exit sprite {sprite} is not a usable nuke button: {reason}")]
@@ -161,6 +183,14 @@ pub enum ValidationError {
 /// Run the milestone 1 checks. Returns the same map only by not erroring;
 /// callers that build maps should refuse to return one when this fails.
 pub fn validate(map: &Map) -> Result<(), ValidationError> {
+    validate_with_context(map, &ValidationContext::default())
+}
+
+/// Like [`validate`], with extra tile-height facts from a loaded catalog.
+pub fn validate_with_context(
+    map: &Map,
+    context: &ValidationContext<'_>,
+) -> Result<(), ValidationError> {
     if map.version != MAP_VERSION {
         return Err(ValidationError::BadVersion { found: map.version });
     }
@@ -224,7 +254,7 @@ pub fn validate(map: &Map) -> Result<(), ValidationError> {
     // Sprites first, so a button sitting on a wall or in the wrong sector is
     // reported as that, not as a missing exit. The exit's sector is then the
     // target of the portal walk.
-    check_sprites(map)?;
+    check_sprites(map, context)?;
     let exit_sector = check_exit(map)?;
     // After portals and the start sector are known to be consistent. A sector
     // with no `nextsector` link back to the start cannot be walked into. The
@@ -381,7 +411,7 @@ fn check_start(map: &Map) -> Result<(), ValidationError> {
 /// but not past either plane. The exit button sits above the floor; that
 /// stricter offset is [`exit::field_defect`], not this check, so a later
 /// floor sprite does not have to weaken it.
-fn check_sprites(map: &Map) -> Result<(), ValidationError> {
+fn check_sprites(map: &Map, context: &ValidationContext<'_>) -> Result<(), ValidationError> {
     for (index, sprite) in map.sprites.iter().enumerate() {
         check_picnum(sprite.picnum.get(), "sprite")?;
         if sprite.statnum < 0 || sprite.statnum >= MAX_STATUS {
@@ -437,6 +467,30 @@ fn check_sprites(map: &Map) -> Result<(), ValidationError> {
                 ceiling_z,
                 floor_z,
             });
+        }
+        // SPEC.md section 8.2: with a known tile height, the rendered sprite
+        // top (spriteheightofsptr, engine.cpp:12590) must not poke above the
+        // sector ceiling. `cstat & 128` centers the sprite vertically, so its
+        // top is half the rendered height above z; otherwise the full height
+        // is above z.
+        if let Some(heights) = context.tile_heights {
+            if let Some(&tile_height) = heights.get(&sprite.picnum.get()) {
+                let rendered_height = i64::from(tile_height) * i64::from(sprite.yrepeat) * 4;
+                let z_i64 = i64::from(z);
+                let top = if sprite.cstat & 128 != 0 {
+                    z_i64 - rendered_height / 2
+                } else {
+                    z_i64 - rendered_height
+                };
+                if top < i64::from(ceiling_z) {
+                    return Err(ValidationError::SpriteCeilingClearance {
+                        sprite: index,
+                        sector: claimed,
+                        top,
+                        ceiling_z,
+                    });
+                }
+            }
         }
     }
     check_sprite_spacing(map)?;
@@ -868,6 +922,86 @@ mod tests {
         assert!(matches!(
             validate(&map),
             Err(ValidationError::SpriteZ { sprite: 0, .. })
+        ));
+    }
+
+    #[test]
+    fn a_sprite_poking_above_the_ceiling_fails_and_a_fitting_one_passes() {
+        // A 1024x1024 room gives the extra sprite enough spacing (>= 256
+        // Build units) from the exit sprite at the center.
+        let floor_z = ScaledZ::from_pixels(32);
+        let mut map = Map {
+            version: MAP_VERSION,
+            start: PlayerStart {
+                x: BuildXy::new(512),
+                y: BuildXy::new(512),
+                z: ScaledZ::new(0),
+                angle: BuildAngle::canonical(0).unwrap(),
+                sector: 0,
+            },
+            sectors: vec![sector(4)],
+            walls: vec![
+                wall(0, 0, 1),
+                wall(1024, 0, 2),
+                wall(1024, 1024, 3),
+                wall(0, 1024, 0),
+            ],
+            sprites: vec![exit::sprite_at(
+                BuildXy::new(512),
+                BuildXy::new(512),
+                floor_z,
+                0,
+                0,
+            )],
+        };
+        let mut sprite = map.sprites[0];
+        sprite.x = BuildXy::new(200);
+        sprite.y = BuildXy::new(200);
+        sprite.picnum = PicNum::new(1);
+        sprite.cstat = 0;
+        sprite.yrepeat = 64;
+        sprite.z = floor_z;
+        map.sprites.push(sprite);
+        let mut heights = BTreeMap::new();
+        // 100 px * yrepeat 64 * 4 = 25,600 stored; room clearance is 64 px
+        // (16,384 stored), so the rendered top is above the ceiling.
+        heights.insert(1i16, 100u32);
+        let context = ValidationContext {
+            tile_heights: Some(&heights),
+        };
+        assert!(matches!(
+            validate_with_context(&map, &context),
+            Err(ValidationError::SpriteCeilingClearance {
+                sprite: 1,
+                sector: 0,
+                ..
+            })
+        ));
+
+        // 50 px fits inside the 64 px room clearance.
+        heights.insert(1i16, 50u32);
+        let context = ValidationContext {
+            tile_heights: Some(&heights),
+        };
+        assert!(validate_with_context(&map, &context).is_ok());
+
+        // With cstat bit 7 (128), the sprite is centered on z: half height is
+        // above z. 100 px (50 px above z) still fits in the 64 px room.
+        heights.insert(1i16, 100u32);
+        map.sprites[1].cstat = 128;
+        let context = ValidationContext {
+            tile_heights: Some(&heights),
+        };
+        assert!(validate_with_context(&map, &context).is_ok());
+
+        // Make it clearly taller than the centered space allows.
+        heights.insert(1i16, 200u32);
+        let context = ValidationContext {
+            tile_heights: Some(&heights),
+        };
+        assert!(matches!(
+            validate_with_context(&map, &context),
+            Err(ValidationError::SpriteCeilingClearance { sprite: 1, .. })
         ));
     }
 

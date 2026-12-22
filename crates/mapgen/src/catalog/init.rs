@@ -43,6 +43,10 @@ pub struct InitCatalogRequest<'a> {
     pub patterns: CatalogText<'a>,
     /// Parsed maps. Order does not matter; themes are sorted by [`HarvestedMap::label`].
     pub harvest_maps: &'a [HarvestedMap<'a>],
+    /// User-supplied ART headers, already parsed by the caller with
+    /// [`crate::art::parse_art_v1`]. Later sources override duplicate picnums,
+    /// matching EDuke32's sequential ART loading.
+    pub art: &'a [ArtTileSource<'a>],
     /// Theme id used when no harvested map has that label. Default is the CLI's job.
     pub theme_name: &'a str,
     /// Written into the header. Not a clock.
@@ -50,6 +54,12 @@ pub struct InitCatalogRequest<'a> {
     /// Set only for `--merge`. Reviewed and other existing rows are kept as
     /// original text; new names are appended. `None` is a fresh catalog.
     pub existing: Option<ExistingCatalog<'a>>,
+}
+
+/// One parsed ART file's tile-height table, with its path for the header.
+pub struct ArtTileSource<'a> {
+    pub path: &'a str,
+    pub heights: &'a BTreeMap<i16, u16>,
 }
 
 /// One map the caller parsed with [`Map::read_bytes`] or [`Map::read_from`].
@@ -185,6 +195,7 @@ pub fn init_catalog(request: &InitCatalogRequest<'_>) -> Result<DraftCatalog, In
     )?;
 
     let mut drafts = classify(&names, &patterns, &enemies_from_con, request.names_h.path);
+    apply_art(request.art, &mut drafts, &mut warnings)?;
     let themes = apply_harvest(request, &mut drafts)?;
     let resolved_rows = resolved_rows(&names, None);
 
@@ -291,6 +302,7 @@ struct DecorDraft {
     weight: u64,
     clearance: i32,
     blocking: bool,
+    tile_height: Option<u32>,
     shareware: Shareware,
     source: String,
 }
@@ -551,6 +563,7 @@ fn classify(
                                 DECOR_CLEARANCE_OPEN
                             },
                             blocking: *blocking,
+                            tile_height: None,
                             shareware: Shareware::Unknown,
                             source: names_source,
                         },
@@ -607,6 +620,34 @@ fn pickup_defaults(kind: PickupKind) -> (bool, bool, &'static [&'static str]) {
         PickupKind::Key => (false, true, &["key_room"]),
         PickupKind::Powerup => (false, false, &["treasure", "secret"]),
     }
+}
+
+/// Apply `--art` heights to drafted decor entries. Unmatched decor entries
+/// remain `tile_height = None` and will be warned about on load.
+fn apply_art(
+    art: &[ArtTileSource<'_>],
+    drafts: &mut Drafts,
+    warnings: &mut Vec<String>,
+) -> Result<(), InitCatalogError> {
+    if art.is_empty() {
+        return Ok(());
+    }
+    let mut heights: BTreeMap<i16, u16> = BTreeMap::new();
+    for source in art {
+        for (picnum, height) in source.heights {
+            heights.insert(*picnum, *height);
+        }
+    }
+    for draft in drafts.decor.values_mut() {
+        match heights.get(&draft.picnum) {
+            Some(&height) => draft.tile_height = Some(u32::from(height)),
+            None => warnings.push(format!(
+                "decor `{}` (picnum {}) has no height in the supplied ART files; tile_height is omitted",
+                draft.name, draft.picnum
+            )),
+        }
+    }
+    Ok(())
 }
 
 struct PicUse {
@@ -894,11 +935,23 @@ fn file_header(request: &InitCatalogRequest<'_>) -> String {
         .collect::<Vec<_>>();
     shareware.sort();
     shareware.dedup();
+    // `--art` inputs are only named when supplied, so no-art drafts keep the
+    // milestone 6 header/goldens byte-identical.
+    let art = if request.art.is_empty() {
+        String::new()
+    } else {
+        let paths: Vec<String> = request
+            .art
+            .iter()
+            .map(|source| source.path.to_string())
+            .collect();
+        format!("; art={}", quote_list(&paths))
+    };
     format!(
         "\
 # Draft catalog written by duke3d-mapgen init-catalog.
 # tool-version: {version}
-# inputs: names.h={names}; con={con}; patterns={patterns}; harvest={harvest}; shareware={shareware}; theme={theme}
+# inputs: names.h={names}; con={con}; patterns={patterns}; harvest={harvest}; shareware={shareware}; theme={theme}{art}
 # provenance: names.h #define lines; CON actor/useractor (gamedef.cpp); name-pattern table. Date-free: no clock and no entropy.
 # Drafted entries are reviewed = false. shareware is \"unknown\" unless a shareware map contained the picnum.
 # Do not use picnum = 0 as a TODO. Placeholder textures omit picnum and set placeholder = true.
@@ -911,6 +964,7 @@ fn file_header(request: &InitCatalogRequest<'_>) -> String {
         harvest = quote_list(&harvest),
         shareware = quote_list(&shareware),
         theme = toml_string(request.theme_name),
+        art = art,
     )
 }
 
@@ -1072,6 +1126,9 @@ fn emit_decor(decor: &DecorDraft) -> String {
         "blocking",
         if decor.blocking { "true" } else { "false" },
     );
+    if let Some(tile_height) = decor.tile_height {
+        push_raw(&mut out, "tile_height", &tile_height.to_string());
+    }
     push_shareware(&mut out, decor.shareware);
     out.push_str("reviewed = false\n");
     push_string(&mut out, "source", &decor.source);
@@ -1459,6 +1516,7 @@ blocking = true
                 text: PATTERNS,
             },
             harvest_maps: &[],
+            art: &[],
             theme_name: "default",
             tool_version: "0.1.0",
             existing: None,
@@ -1579,6 +1637,7 @@ source = \"hand\"\n\
                 text: PATTERNS,
             },
             harvest_maps: &[],
+            art: &[],
             theme_name: "default",
             tool_version: "0.1.0",
             existing: Some(ExistingCatalog {
@@ -1722,6 +1781,7 @@ source = \"hand\"\n\
                 text: PATTERNS,
             },
             harvest_maps: maps,
+            art: &[],
             theme_name: "default",
             tool_version: "0.1.0",
             existing: None,

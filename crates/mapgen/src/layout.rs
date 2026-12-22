@@ -120,7 +120,22 @@ fn generate_impl(params: &GenerateParams, catalog: Option<&Catalog>) -> Result<M
     let mut rng = ChaCha8Rng::seed_from_u64(params.seed);
     let layout = build_layout(params, &mut rng)?;
     let map = emit_map(&layout, catalog, params, &mut rng)?;
-    validate::validate(&map)?;
+    // Collect known ART heights from the catalog's decor rows. Entries without
+    // `tile_height` use the same conservative default placement used, so the
+    // validator enforces what placement planned for.
+    let tile_heights: Option<std::collections::BTreeMap<i16, u32>> = catalog.map(|catalog| {
+        let mut heights = std::collections::BTreeMap::new();
+        for decor in &catalog.decor {
+            heights
+                .entry(decor.picnum.get())
+                .or_insert_with(|| decor.effective_tile_height());
+        }
+        heights
+    });
+    let context = validate::ValidationContext {
+        tile_heights: tile_heights.as_ref(),
+    };
+    validate::validate_with_context(&map, &context)?;
     Ok(map)
 }
 

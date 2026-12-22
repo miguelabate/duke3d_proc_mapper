@@ -477,13 +477,19 @@ pub(crate) fn populate(
         );
 
         // 3. Decor, filtered by the selected theme's decor_groups when the
-        // theme names any, and by the optional decor room_types list.
+        // theme names any, by the optional decor room_types list, and by the
+        // vertical ceiling fit (`rendered_height + 4 px <= clearance`).
+        // Unfit entries are skipped so art proportions stay intact; we never
+        // rescale yrepeat.
         let decor_slots = scaled_budget(budget.decor_budget, decor_density);
+        let clearance_stored = i64::from(area.floor_z.get()) - i64::from(area.ceiling_z.get());
         for _ in 0..decor_slots {
             if !has_capacity(&sprites) {
                 break;
             }
-            let Some(index) = select_decor(catalog, room_type, allowed_groups, rng) else {
+            let Some(index) =
+                select_decor(catalog, room_type, allowed_groups, clearance_stored, rng)
+            else {
                 break;
             };
             let decor = &catalog.decor[index];
@@ -586,10 +592,24 @@ fn select_enemy(
     Some(indices[chosen])
 }
 
+/// SPEC.md section 7: a floor-anchored sprite's rendered height is
+/// `tile_height * yrepeat * 4` stored z-units (`spriteheightofsptr`,
+/// `engine.cpp` line 12590). We require 4 editor pixels of ceiling margin.
+/// `clearance_stored` is `floor_z - ceiling_z` in stored z-units.
+pub(crate) fn decor_fits(decor: &Decor, clearance_stored: i64) -> bool {
+    let rendered_height =
+        i64::from(decor.effective_tile_height()) * i64::from(EDITOR_SPRITE_REPEAT) * 4;
+    rendered_height + i64::from(DECOR_CEILING_MARGIN_PIXELS << 8) <= clearance_stored
+}
+
+/// 4 editor pixels of headroom between the sprite top and the ceiling.
+const DECOR_CEILING_MARGIN_PIXELS: i32 = 4;
+
 fn select_decor(
     catalog: &Catalog,
     room_type: RoomType,
     allowed_groups: Option<&[String]>,
+    clearance_stored: i64,
     rng: &mut ChaCha8Rng,
 ) -> Option<usize> {
     let mut indices = Vec::new();
@@ -601,6 +621,9 @@ fn select_decor(
             }
         }
         if !decor.room_types.is_empty() && !decor.room_types.contains(&room_type) {
+            continue;
+        }
+        if !decor_fits(decor, clearance_stored) {
             continue;
         }
         indices.push(index);
@@ -1093,6 +1116,7 @@ mod tests {
             weight: 1.0,
             clearance: 256,
             blocking,
+            tile_height: None,
             room_types,
             shareware: crate::catalog::Shareware::Unknown,
             reviewed: false,
@@ -1402,6 +1426,47 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn decor_vertical_fit_requires_four_pixels_of_headroom() {
+        let mut decor = decor("D", Placement::Scatter, false, Vec::new());
+        let room_clearance = 128i64 << 8;
+        decor.tile_height = Some(124);
+        assert!(
+            decor_fits(&decor, room_clearance),
+            "124 px + 4 px margin fits in 128 px"
+        );
+        decor.tile_height = Some(125);
+        assert!(!decor_fits(&decor, room_clearance), "125 + 4 > 128");
+        // Omitted tile_height falls back to the conservative 64 px default.
+        decor.tile_height = None;
+        assert!(decor_fits(&decor, 68i64 << 8));
+        assert!(!decor_fits(&decor, 67i64 << 8));
+    }
+
+    #[test]
+    fn decor_selection_skips_tall_entries_and_picks_a_smaller_eligible_one() {
+        let mut tall = decor("TALL", Placement::Scatter, true, Vec::new());
+        tall.tile_height = Some(200);
+        tall.weight = 1000.0;
+        let mut small = decor("SMALL", Placement::Scatter, true, Vec::new());
+        small.picnum = PicNum::new(301);
+        small.tile_height = Some(40);
+        small.weight = 1.0;
+        let catalog = catalog_with(Vec::new(), Vec::new(), vec![tall.clone(), small]);
+        let clearance = 128i64 << 8;
+        let mut rng = ChaCha8Rng::seed_from_u64(42);
+        for _ in 0..50 {
+            let picked = select_decor(&catalog, RoomType::MonsterDen, None, clearance, &mut rng)
+                .expect("the small decor fits");
+            assert_eq!(picked, 1, "the 200 px entry must always be skipped");
+        }
+        // With only the tall entry, no decor is eligible instead of rescaling.
+        let tall_only = catalog_with(Vec::new(), Vec::new(), vec![tall]);
+        assert!(
+            select_decor(&tall_only, RoomType::MonsterDen, None, clearance, &mut rng).is_none()
+        );
     }
 
     #[test]

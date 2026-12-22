@@ -33,7 +33,7 @@ mod parse;
 mod patterns;
 
 pub use init::{
-    init_catalog, DraftCatalog, ExistingCatalog, HarvestedMap, InitCatalogError,
+    init_catalog, ArtTileSource, DraftCatalog, ExistingCatalog, HarvestedMap, InitCatalogError,
     InitCatalogRequest, InitSummary,
 };
 
@@ -390,6 +390,13 @@ impl fmt::Display for KeyColor {
     }
 }
 
+/// Conservative fallback when a decor entry omits `tile_height`.
+///
+/// The loader warns so tall decor (such as `TREE1`) is flagged for review;
+/// `init-catalog --art` can fill the real ART height from user-supplied ART
+/// headers. Generator policy, recorded in `docs/decisions.md`.
+pub const DEFAULT_DECOR_TILE_HEIGHT: u32 = 64;
+
 /// Where a decor sprite is placed inside a room. Placement itself is milestone 7.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Placement {
@@ -508,10 +515,22 @@ pub struct Decor {
     pub weight: f64,
     pub clearance: i32,
     pub blocking: bool,
+    /// ART pixel height (`tilesiz[picnum].y`) for ceiling-fit checks. `None`
+    /// means the loader warned and generation uses
+    /// [`DEFAULT_DECOR_TILE_HEIGHT`].
+    pub tile_height: Option<u32>,
     pub room_types: Vec<RoomType>,
     pub shareware: Shareware,
     pub reviewed: bool,
     pub source: Option<String>,
+}
+
+impl Decor {
+    /// Height in ART pixels, using the conservative documented default when
+    /// `tile_height` is absent.
+    pub fn effective_tile_height(&self) -> u32 {
+        self.tile_height.unwrap_or(DEFAULT_DECOR_TILE_HEIGHT)
+    }
 }
 
 /// Per-room-type budgets. Built-in defaults fill any type `rooms.toml` omits.

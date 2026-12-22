@@ -216,6 +216,7 @@ pub(crate) fn validate(
     emit_theme_rules(&parsed.themes, &themes, &kept_themes, options, sink);
     emit_enemy_rules(&parsed.enemies, &kept_enemies, options, sink);
     emit_pickup_rules(&parsed.pickups, &kept_pickups, options, sink);
+    emit_decor_tile_height_warnings(&kept_decor, &parsed.decor.path, sink);
     emit_reviewed(
         &UsedEntries {
             themes: &themes,
@@ -1046,6 +1047,17 @@ fn take_one_decor(
         &label,
         sink,
     );
+    let tile_height = match &raw.tile_height {
+        None => Some(None),
+        Some(value) => check_tile_height(
+            *value.get_ref(),
+            path,
+            spanned_line(text, value.span().start),
+            &label,
+            sink,
+        )
+        .map(Some),
+    };
     let room_types = match &raw.room_types {
         None => Some(Vec::new()),
         Some(list) => parse_room_list(
@@ -1065,6 +1077,7 @@ fn take_one_decor(
             weight: weight?,
             clearance: clearance?,
             blocking: *raw.blocking.get_ref(),
+            tile_height: tile_height?,
             room_types: room_types?,
             shareware: raw.shareware,
             reviewed: raw.reviewed,
@@ -1350,6 +1363,30 @@ fn check_clearance(value: i64, path: &str, line: u32, label: &str, sink: &mut Si
     }
 }
 
+/// `tile_height` is an ART pixel height (`tilesiz[picnum].y`, an i16 in the
+/// Build tile table), so it must be in `1..=i16::MAX`.
+fn check_tile_height(
+    value: i64,
+    path: &str,
+    line: u32,
+    label: &str,
+    sink: &mut Sink,
+) -> Option<u32> {
+    if !(1..=i64::from(i16::MAX)).contains(&value) {
+        sink.error(problem(
+            path,
+            Some(line),
+            Some("tile_height"),
+            format!(
+                "{label}: tile_height must be an ART pixel height from 1 to {}, got {value}",
+                i16::MAX
+            ),
+        ));
+        return None;
+    }
+    Some(value as u32)
+}
+
 fn check_max_per_map(
     value: i64,
     path: &str,
@@ -1575,6 +1612,26 @@ fn emit_pickup_rules(
                 format!("pickup kind `{kind}` has no entry{extra}"),
             ),
         );
+    }
+}
+
+/// Warn whenever a decor entry omits `tile_height`. The generator falls back
+/// to a conservative 64 px height, which is too short for tall props such as
+/// `TREE1`; the warning asks the human reviewer to fill it from ART headers
+/// (`init-catalog --art`) or review the tile in Mapster32.
+fn emit_decor_tile_height_warnings(decor: &[&Accepted<Decor>], path: &str, sink: &mut Sink) {
+    for entry in decor {
+        if entry.value.tile_height.is_none() {
+            sink.warn(problem(
+                path,
+                Some(entry.line),
+                Some("tile_height"),
+                format!(
+                    "{} has no tile_height; using the conservative {} px default for ceiling-fit checks (harvest it with init-catalog --art, or review tall decor such as TREE1)",
+                    entry.label, crate::catalog::DEFAULT_DECOR_TILE_HEIGHT
+                ),
+            ));
+        }
     }
 }
 
