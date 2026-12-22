@@ -1,0 +1,26 @@
+# Draft catalog written by duke3d-mapgen init-catalog.
+# file: themes.toml
+# tool-version: 0.1.0
+# inputs: names.h="names.h"; con="actors.con"; patterns="patterns.toml"; harvest=(none); shareware=(none); theme="default"
+# provenance: names.h #define lines; CON actor/useractor (gamedef.cpp); name-pattern table. Date-free: no clock and no entropy.
+# Drafted entries are reviewed = false. shareware is "unknown" unless a shareware map contained the picnum.
+# Do not use picnum = 0 as a TODO. Placeholder textures omit picnum and set placeholder = true.
+# generate applies the strict catalog rules and refuses placeholders until they are filled.
+
+[[theme]]
+name = "default"
+wall_tiles = [
+    { placeholder = true, note = "TODO wall texture (names.h does not name a wall set; fill this or pass --harvest-maps)" },
+]
+floor_tiles = [
+    { placeholder = true, note = "TODO floor texture (names.h does not name a floor set; fill this or pass --harvest-maps)" },
+]
+ceiling_tiles = [
+    { placeholder = true, note = "TODO ceiling texture (names.h does not name a ceiling set; fill this or pass --harvest-maps)" },
+]
+door_tile = { placeholder = true, note = "TODO door texture" }
+shade_range = [-4, 8]
+decor_groups = ["fixture"]
+shareware = "unknown"
+reviewed = false
+source = "init-catalog:skeleton"

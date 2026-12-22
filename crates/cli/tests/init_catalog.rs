@@ -1,0 +1,231 @@
+//! `init-catalog` writes a draft catalog and does not touch map generation.
+
+use std::path::PathBuf;
+use std::process::Command;
+
+fn bin_path() -> String {
+    std::env::var("CARGO_BIN_EXE_duke3d-mapgen")
+        .expect("CARGO_BIN_EXE_duke3d-mapgen should be set for this integration test")
+}
+
+fn tmp(name: &str) -> PathBuf {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    if path.exists() {
+        std::fs::remove_dir_all(&path).ok();
+    }
+    path
+}
+
+fn write_inputs(dir: &std::path::Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(
+        dir.join("names.h"),
+        "#define LIZTROOP 1680\n#define SHOTGUNAMMO 49\n#define MYSTERY 12\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("actors.con"),
+        "useractor enemy LIZTROOP 30\nenda\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("patterns.toml"),
+        "[[pattern]]\nmatch = \"contains\"\ntext = \"AMMO\"\ncategory = \"pickup\"\nkind = \"ammo\"\n",
+    )
+    .unwrap();
+}
+
+fn run(args: &[String]) -> std::process::Output {
+    Command::new(bin_path())
+        .args(args)
+        .output()
+        .expect("spawn duke3d-mapgen")
+}
+
+#[test]
+fn dry_run_prints_a_draft_and_writes_nothing() {
+    let dir = tmp("init_dry");
+    write_inputs(&dir);
+    let out = dir.join("catalog");
+    let output = run(&[
+        "init-catalog".into(),
+        "--names-h".into(),
+        dir.join("names.h").display().to_string(),
+        "--con".into(),
+        dir.join("actors.con").display().to_string(),
+        "--patterns".into(),
+        dir.join("patterns.toml").display().to_string(),
+        "--out".into(),
+        out.display().to_string(),
+        "--dry-run".into(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("dry-run: would write"));
+    assert!(stdout.contains("LIZTROOP"));
+    assert!(stdout.contains("init-catalog summary"));
+    assert!(stdout.contains("unclassified:"));
+    assert!(
+        !out.exists(),
+        "dry-run must not create the output directory"
+    );
+}
+
+#[test]
+fn refuses_to_overwrite_without_force_or_merge() {
+    let dir = tmp("init_refuse");
+    write_inputs(&dir);
+    let out = dir.join("catalog");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("enemies.toml"), "keep me\n").unwrap();
+    let output = run(&[
+        "init-catalog".into(),
+        "--names-h".into(),
+        dir.join("names.h").display().to_string(),
+        "--patterns".into(),
+        dir.join("patterns.toml").display().to_string(),
+        "--out".into(),
+        out.display().to_string(),
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("refusing to overwrite"), "{stderr}");
+    assert_eq!(
+        std::fs::read_to_string(out.join("enemies.toml")).unwrap(),
+        "keep me\n"
+    );
+}
+
+#[test]
+fn force_replaces_and_merge_keeps_a_reviewed_row() {
+    let dir = tmp("init_merge");
+    write_inputs(&dir);
+    let out = dir.join("catalog");
+    std::fs::create_dir_all(&out).unwrap();
+    let reviewed = "\
+[[enemy]]
+name = \"LIZTROOP\"
+tier = 9
+min_difficulty = 1
+weight = 3
+clearance = 10
+room_types = [\"monster_den\"]
+shareware = \"unknown\"
+reviewed = true
+source = \"hand\"
+";
+    std::fs::write(out.join("enemies.toml"), reviewed).unwrap();
+
+    let merged = run(&[
+        "init-catalog".into(),
+        "--names-h".into(),
+        dir.join("names.h").display().to_string(),
+        "--con".into(),
+        dir.join("actors.con").display().to_string(),
+        "--patterns".into(),
+        dir.join("patterns.toml").display().to_string(),
+        "--out".into(),
+        out.display().to_string(),
+        "--merge".into(),
+    ]);
+    assert!(
+        merged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&merged.stderr)
+    );
+    let enemies = std::fs::read_to_string(out.join("enemies.toml")).unwrap();
+    assert!(enemies.contains("tier = 9"), "{enemies}");
+    assert!(enemies.contains("reviewed = true"), "{enemies}");
+    assert!(
+        enemies.contains("SHOTGUNAMMO")
+            || std::fs::read_to_string(out.join("pickups.toml"))
+                .unwrap()
+                .contains("SHOTGUNAMMO")
+    );
+    assert!(std::fs::read_to_string(out.join("unclassified.toml"))
+        .unwrap()
+        .contains("MYSTERY"));
+
+    std::fs::write(out.join("enemies.toml"), "replace me\n").unwrap();
+    let forced = run(&[
+        "init-catalog".into(),
+        "--names-h".into(),
+        dir.join("names.h").display().to_string(),
+        "--patterns".into(),
+        dir.join("patterns.toml").display().to_string(),
+        "--out".into(),
+        out.display().to_string(),
+        "--force".into(),
+    ]);
+    assert!(
+        forced.status.success(),
+        "{}",
+        String::from_utf8_lossy(&forced.stderr)
+    );
+    let replaced = std::fs::read_to_string(out.join("enemies.toml")).unwrap();
+    assert!(!replaced.contains("replace me"), "{replaced}");
+    assert!(replaced.contains("reviewed = false"));
+}
+
+#[test]
+fn harvest_a_map_written_by_the_generator() {
+    let dir = tmp("init_harvest");
+    write_inputs(&dir);
+    let map_path = dir.join("room.map");
+    let generated = Command::new(bin_path())
+        .args(["generate-room", "--out"])
+        .arg(&map_path)
+        .output()
+        .expect("spawn generate-room");
+    assert!(
+        generated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&generated.stderr)
+    );
+    let out = dir.join("catalog");
+    let output = run(&[
+        "init-catalog".into(),
+        "--names-h".into(),
+        dir.join("names.h").display().to_string(),
+        "--patterns".into(),
+        dir.join("patterns.toml").display().to_string(),
+        "--harvest-maps".into(),
+        map_path.display().to_string(),
+        "--out".into(),
+        out.display().to_string(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let written = mapgen::Map::read_from(&map_path).expect("read generated room");
+    let wall_pic = written.walls[0].picnum.get();
+    let themes = std::fs::read_to_string(out.join("themes.toml")).unwrap();
+    assert!(themes.contains("name = \"room\""), "{themes}");
+    assert!(themes.contains(&format!("picnum = {wall_pic}")), "{themes}");
+    assert!(themes.contains("weight = 4"), "{themes}");
+    assert!(themes.contains("source = \"harvest:room\""), "{themes}");
+    assert!(themes.contains("placeholder = true"), "{themes}");
+}
+
+#[test]
+fn a_missing_names_h_is_an_error_and_does_not_touch_the_shipped_catalog() {
+    let shipped = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../catalogs/enemies.toml");
+    let before = std::fs::read(&shipped).expect("shipped catalog");
+    let output = run(&[
+        "init-catalog".into(),
+        "--names-h".into(),
+        "missing-names.h".into(),
+        "--out".into(),
+        "catalogs".into(),
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("missing-names.h"), "{stderr}");
+    assert_eq!(std::fs::read(&shipped).unwrap(), before);
+}

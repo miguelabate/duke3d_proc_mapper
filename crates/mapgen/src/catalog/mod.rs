@@ -26,8 +26,16 @@
 //! `placeholder = true` and omits `picnum`. `picnum = 0` is not a TODO marker.
 
 mod check;
+mod con;
+mod init;
 mod names;
 mod parse;
+mod patterns;
+
+pub use init::{
+    init_catalog, DraftCatalog, ExistingCatalog, HarvestedMap, InitCatalogError,
+    InitCatalogRequest, InitSummary,
+};
 
 use std::fmt;
 
@@ -398,6 +406,16 @@ impl Placement {
             Placement::Wall => "wall",
             Placement::Center => "center",
             Placement::Scatter => "scatter",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "corner" => Some(Placement::Corner),
+            "wall" => Some(Placement::Wall),
+            "center" => Some(Placement::Center),
+            "scatter" => Some(Placement::Scatter),
+            _ => None,
         }
     }
 }

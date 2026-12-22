@@ -6,8 +6,9 @@
 //! Milestone 4 adds the header start's exit: a nuke-button sprite in the
 //! farthest room, and the validator checks that go with it. Milestone 5 loads
 //! catalogs from text the caller already read; it does not place sprites or
-//! change the fixture tiles. Nothing in this crate reads the filesystem
-//! except [`mapfile`].
+//! change the fixture tiles. Milestone 6 builds a draft catalog in memory
+//! from `names.h`, optional CON text, a pattern table, and maps the caller
+//! already parsed. Nothing in this crate reads the filesystem except [`mapfile`].
 
 #![deny(unsafe_code)]
 

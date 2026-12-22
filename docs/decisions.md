@@ -128,8 +128,44 @@ The shipped catalog marks every entry `reviewed = false` and `shareware = "unkno
 
 **Reason.** SPEC.md section 14.2 names those two name sources and leaves the resolved-file shape to us. Section 14.5 does not require a decor-group cross-check, and inventing one would reject drafts `init-catalog` can legally emit. The shipped catalog has to be strict-valid so `generate --catalog catalogs/` succeeds, and it has to stay `reviewed = false` because no human has checked appearance, tiers, or shareware. `--shareware` on that catalog therefore fails, which is the specified filter behavior.
 
+## 2026-11-30 — `init-catalog` classifies in a fixed order and does not guess
+
+**Decision.** A name from `names.h` is an enemy only when a CON `useractor` type sets the badguy bits (type 1, 2, 5, or 6). A classic `actor` is not an enemy. Patterns then classify pickups and decor, first match in file order. Anything left goes to `unclassified.toml`. A CON enemy wins over a pattern, so a name is never written to two categories. `eventloadactor` is skipped: `gamedef.cpp` does not set `SFLAG_BADGUY` for it. The first actor block for a tile wins; a later block is a warning. CON `include` is not followed.
+
+**Reason.** SPEC.md section 14.6 says CON is the primary signal for enemies and that patterns classify pickups and decor, and that anything unclassified must not be guessed into a category. The badguy bits are the only enemy flag the parser sets (`gamedef.cpp` around line 3263). Original `GAME.CON` is not in this checkout, so treating every `actor` as an enemy would mis-file item actors. Recorded with the sources in `docs/verify.md`.
+
+## 2026-11-30 — Pattern table, CON keywords, and the extra `--patterns` flag
+
+**Decision.** Patterns live in `data/name-patterns.toml` (`contains` / `prefix` / `suffix` / `exact`, plus `exclude`). The CLI searches upward from the working directory for that file. `--patterns` overrides the search. It is not in the SPEC.md 14.6 flag list; the table has to be editable data, and a test or a copied tree must be able to point at a different file. CON keywords live in `data/con-keywords.txt` and are compiled in with `include_str!`. They are engine syntax, not a user tuning file, so the library does not open that path at runtime.
+
+**Reason.** AGENTS.md rule 5a says the pattern table is data, not a match list in Rust. A runtime file is what "easy to edit" means. Keywords are a verified copy of `vm_keywords[]`; users do not tune them. The engine's `hash_find` is case-sensitive on the lowercase spellings. This tool accepts any ASCII case so a draft is not dropped for capitalization. That difference is intentional and recorded here.
+
+## 2026-11-30 — Draft field defaults, and what harvest will not invent
+
+**Decision.** Unknown strength is tier 2. Known strength uses buckets 1–40, 41–80, 81–150, 151–400, and 401+ for tiers 1–5. `min_difficulty` is 1 for tiers 1–2 and equal to the tier otherwise. Tier 5 gets `max_per_map = 1`. Enemy clearance is 512 Build units; blocking decor is 512, other decor is 256. Those are spacing hints, not `clipdist`. Enemy rooms are `monster_den` and `trap`. Pickup scarcity, uniqueness, and room types follow the kind (keys and weapons are unique; ammo, health, and armor get scarcer with difficulty). Decor placement is `scatter` unless the pattern says otherwise. Blocking is true only when the pattern says the spawn path sets `cstat` 257. Weight is 1, or the sprite count from harvested maps. `shareware` stays `"unknown"` unless a shareware map contained the picnum. It is never set to false for absence.
+
+A harvested map produces one theme named after the file stem, textures weighted by use. `overpicnum` 0 is not counted (editor default for an unused mask). A non-zero `overpicnum` counts as a wall texture. The door tile stays a placeholder: door lotags are milestone 8 and are not guessed. An empty surface list becomes a placeholder rather than an empty list. `--shareware-maps` is harvested the same way and also sets `shareware = true` on the theme and on seen picnums. A path in both lists is one theme, shareware true. Directories contribute `*.map` in that directory only, sorted by name. Two maps with the same stem are an error.
+
+The skeleton theme uses shade `[-4, 8]` and `decor_groups = ["fixture"]`. If a harvested map uses the `--theme-name` label, that theme replaces the skeleton. `rooms.toml` is not written. `names.resolved.toml` is written so `generate --catalog` can resolve names without `--names-h`.
+
+**Reason.** SPEC.md 14.6 asks for conservative defaults plus a simple health rule, and for harvest to weight real assets. The buckets and the clearance numbers are generator policy. GAME.CON is not in the checkout, so they are not copied from actor health. The door placeholder is the same rule as the skeleton: do not invent a tile. Shareware absence is the spec's rule, not a guess that the asset is missing.
+
+## 2026-11-30 — `--merge` appends; `--force` replaces; both means merge
+
+**Decision.** With neither flag, an existing output file is an error and nothing is written. `--force` replaces the six output files. `--merge` keeps every existing row as original text and appends names that are not already in any of the sprite files (or, for themes, a theme name that is not already present). A `reviewed = true` row is therefore untouched, and so is an unreviewed row. A name left in `unclassified.toml` is not promoted on a later merge; delete that row and re-run, or use `--force`. `--merge` together with `--force` follows merge, so reviewed rows are not destroyed. On merge, `names.resolved.toml` is rebuilt from the `names.h` of this run, plus names from the old resolved file that this `names.h` does not define, so a kept row can still resolve. `--dry-run` prints the texts and the summary and does not create the directory. The overwrite check still applies.
+
+**Reason.** SPEC.md says do not overwrite without `--force`, and `--merge` never modifies `reviewed = true`. "Add only new names" is read as append, not as a refresh of unreviewed rows. Preserving the original bytes is the only way "untouched" is true. Merge winning over force is the conservative reading when both flags are set: the user asked not to touch reviewed entries.
+
 ## 2026-11-27 — Clockwise test follows Mapster32's `clockdir`
 
 **Decision.** The validator's winding check is a port of `clockdir`, widened to `i64` for the cross product. Shoelace signed area is a helper and a test cross-check, not the pass/fail test.
 
 **Reason.** Mapster32 decides the outer loop with `clockdir` (`CLOCKDIR_CW` = outer). The engine's multiply is `int32_t` and can wrap near the editor extent. The room is at ±4096, where the widened form matches. v1 geometry is convex and axis-aligned, which is where shoelace and `clockdir` agree.
+
+## 2026-12-01 — `vendor-ref/` is a pinned, git-ignored clone, refreshed by a script
+
+**Decision.** `scripts/init-vendor-ref.sh` clones `https://voidpoint.io/terminx/eduke32.git` into `vendor-ref/eduke32` and checks out `0baaeaab4d4169e6842a45002298b4458aff49a0` detached. The URL, commit, and destination are variables (`EDUKE32_URL`, `EDUKE32_COMMIT`, `VENDOR_DIR`) at the top of the script. It tries `git fetch --depth=1 origin <sha>` first and falls back to a full `git fetch` when the server refuses a fetch by object id. `vendor-ref/` stays git-ignored and is not a submodule.
+
+Re-running at the pin prints that and exits without touching anything. A checkout at another commit is fetched and switched when the work tree has no changes to tracked files. "Dirty" means modified or staged tracked files; untracked files alone do not block the switch, because git itself aborts a checkout that would overwrite one. Without `--force`, a dirty work tree or a destination that is not a git checkout is an error and nothing is deleted. With `--force`, tracked changes are discarded, conflicting untracked files may be overwritten (git's `checkout --force`), and a non-checkout destination is removed after the script prints that it is doing so.
+
+**Reason.** The pin is what every line number in `docs/verify.md` refers to, so a floating branch clone is not a reference. A full clone is large and unnecessary when the server can serve one commit; the automatic fallback keeps the script working on a server that cannot. Untracked files in that tree are a local build or a log, not edits to the reference, so refusing on them would make the script unusable after the first build. Deleting anything the script did not create would risk user work, hence the explicit `--force` and the printed warning. No submodule because the tree is a read-only third-party checkout that must never be committed (AGENTS.md). The env-var names match the values a test needs to redirect: URL, commit, destination.

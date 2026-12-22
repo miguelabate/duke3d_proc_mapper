@@ -1,0 +1,280 @@
+# Name patterns for `init-catalog`. This is tool data, not a catalog file.
+# `generate` does not read it. Edit patterns here; do not hardcode match lists
+# in Rust.
+#
+# Each `[[pattern]]` is tried in file order. The first match wins. `exclude`
+# names are exact and are not classified by that pattern (they may match a
+# later one). A name that matches nothing is written to unclassified.toml.
+# Never add a pattern whose matches you have not checked against names.h.
+#
+# Verified against vendor-ref/eduke32/source/duke3d/src/names.h (772 defines,
+# no duplicate picnums) on 2026-11-30. Sources for each class are in
+# docs/verify.md. Matches below are the pinned file, not a guess.
+
+# --- pickups ---
+# astub.cpp item counters and game.cpp A_Spawn (the fallthrough that starts
+# at ATOMICHEALTH / the ammo names) are the classification sources.
+# sbar.cpp draws HEALTHBOX and AMMOBOX as HUD boxes, so those names are
+# excluded even though they contain HEALTH / AMMO.
+
+[[pattern]]
+match = "contains"
+text = "AMMO"
+category = "pickup"
+kind = "ammo"
+exclude = ["AMMOBOX"]
+
+[[pattern]]
+match = "contains"
+text = "HEALTH"
+category = "pickup"
+kind = "health"
+exclude = ["HEALTHBOX"]
+
+# COLA is a health pickup (astub.cpp "10%health="). contains COLA also matches
+# COLAMACHINE and COLAMACHINEBROKE, which are not in the pickup spawn group.
+[[pattern]]
+match = "exact"
+text = "COLA"
+category = "pickup"
+kind = "health"
+
+[[pattern]]
+match = "exact"
+text = "FIRSTAID"
+category = "pickup"
+kind = "health"
+
+[[pattern]]
+match = "exact"
+text = "SIXPAK"
+category = "pickup"
+kind = "health"
+
+# The pinned names.h has no name containing ARMOR. SHIELD is the armor pickup
+# (astub.cpp "Shields =", SHIELD). The ARMOR pattern is kept so a later
+# names.h that does use that substring is classified instead of dropped.
+[[pattern]]
+match = "contains"
+text = "ARMOR"
+category = "pickup"
+kind = "armor"
+
+[[pattern]]
+match = "exact"
+text = "SHIELD"
+category = "pickup"
+kind = "armor"
+
+# contains ACCESS also matches ACCESSSWITCH, ACCESSSWITCH2, ACCESS_ICON, and
+# HANDHOLDINGACCESS. Those are not the key pickup. Pal 0 is blue
+# (docs/verify.md, sector.cpp key_switchpal).
+[[pattern]]
+match = "exact"
+text = "ACCESSCARD"
+category = "pickup"
+kind = "key"
+key_color = "blue"
+
+# suffix SPRITE matches the weapon pickups in A_Spawn, and also dead-actor
+# frames, FANSPRITE, and PLUTOPAKSPRITE. Those are excluded. FANSPRITE is
+# classified as decor by the exact pattern below; the others stay unclassified.
+[[pattern]]
+match = "suffix"
+text = "SPRITE"
+category = "pickup"
+kind = "weapon"
+exclude = [
+    "FANSPRITE",
+    "LIZTROOPDSPRITE",
+    "OCTADEADSPRITE",
+    "PIGCOPDEADSPRITE",
+    "LIZMANDEADSPRITE",
+    "PLUTOPAKSPRITE",
+]
+
+# astub.cpp "Pipe Bomb =", HEAVYHBOMB. game.cpp A_Spawn has its own case.
+[[pattern]]
+match = "exact"
+text = "HEAVYHBOMB"
+category = "pickup"
+kind = "weapon"
+
+# Inventory pickups (astub.cpp). exact, not contains: JETPACK is also a
+# substring of LIZTROOPJETPACK, and each of these has an _ICON HUD tile.
+[[pattern]]
+match = "exact"
+text = "STEROIDS"
+category = "pickup"
+kind = "powerup"
+
+[[pattern]]
+match = "exact"
+text = "AIRTANK"
+category = "pickup"
+kind = "powerup"
+
+[[pattern]]
+match = "exact"
+text = "JETPACK"
+category = "pickup"
+kind = "powerup"
+
+[[pattern]]
+match = "exact"
+text = "HEATSENSOR"
+category = "pickup"
+kind = "powerup"
+
+[[pattern]]
+match = "exact"
+text = "BOOTS"
+category = "pickup"
+kind = "powerup"
+
+[[pattern]]
+match = "exact"
+text = "HOLODUKE"
+category = "pickup"
+kind = "powerup"
+
+# --- decor ---
+# game.cpp A_Spawn sets cstat 257 (blocks movement and hitscan) on the
+# TREE / TIRE / CONE / BOX group and on the CHAIR / BOTTLE / FANSPRITE group.
+# blocking = true only for those. Other props are blocking = false: the
+# barrel spawn path sets clipdist but not that cstat, and a draft must not
+# claim a block it has not verified.
+
+[[pattern]]
+match = "contains"
+text = "TREE"
+category = "decor"
+group = "fixture"
+placement = "scatter"
+blocking = true
+
+# BROKENCHAIR is the picnum sector.cpp assigns when a chair breaks. It is not
+# in the cstat 257 spawn list, so it is a separate row with blocking = false.
+[[pattern]]
+match = "contains"
+text = "CHAIR"
+category = "decor"
+group = "fixture"
+placement = "scatter"
+blocking = true
+exclude = ["BROKENCHAIR"]
+
+[[pattern]]
+match = "exact"
+text = "BROKENCHAIR"
+category = "decor"
+group = "fixture"
+placement = "scatter"
+blocking = false
+
+[[pattern]]
+match = "contains"
+text = "BOTTLE"
+category = "decor"
+group = "fixture"
+placement = "scatter"
+blocking = true
+
+# GUNPOWDERBARREL is only a names.h define (no spawn case). EXPLODINGBARREL2
+# is only in dnames.cpp. Both stay unclassified.
+[[pattern]]
+match = "contains"
+text = "BARREL"
+category = "decor"
+group = "fixture"
+placement = "scatter"
+blocking = false
+exclude = ["GUNPOWDERBARREL", "EXPLODINGBARREL2"]
+
+[[pattern]]
+match = "prefix"
+text = "CANWITHSOMETHING"
+category = "decor"
+group = "fixture"
+placement = "scatter"
+blocking = false
+
+[[pattern]]
+match = "exact"
+text = "RUBBERCAN"
+category = "decor"
+group = "fixture"
+placement = "scatter"
+blocking = false
+
+[[pattern]]
+match = "exact"
+text = "TIRE"
+category = "decor"
+group = "fixture"
+placement = "scatter"
+blocking = true
+
+[[pattern]]
+match = "exact"
+text = "CONE"
+category = "decor"
+group = "fixture"
+placement = "scatter"
+blocking = true
+
+[[pattern]]
+match = "exact"
+text = "BOX"
+category = "decor"
+group = "fixture"
+placement = "scatter"
+blocking = true
+
+[[pattern]]
+match = "exact"
+text = "TOILET"
+category = "decor"
+group = "fixture"
+placement = "scatter"
+blocking = true
+
+[[pattern]]
+match = "exact"
+text = "STALL"
+category = "decor"
+group = "fixture"
+placement = "scatter"
+blocking = true
+
+[[pattern]]
+match = "exact"
+text = "FANSPRITE"
+category = "decor"
+group = "fixture"
+placement = "scatter"
+blocking = true
+
+[[pattern]]
+match = "exact"
+text = "WOODENHORSE"
+category = "decor"
+group = "fixture"
+placement = "scatter"
+blocking = false
+
+[[pattern]]
+match = "exact"
+text = "FIREVASE"
+category = "decor"
+group = "fixture"
+placement = "scatter"
+blocking = false
+
+[[pattern]]
+match = "exact"
+text = "HORSEONSIDE"
+category = "decor"
+group = "fixture"
+placement = "scatter"
+blocking = false

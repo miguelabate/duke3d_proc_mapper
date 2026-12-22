@@ -64,6 +64,14 @@ impl NameTable {
     pub fn contains(&self, name: &str) -> bool {
         self.names.contains_key(name)
     }
+
+    /// Names in sorted order. `init-catalog` walks this so draft files do not
+    /// depend on hash order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &ResolvedName)> {
+        self.names
+            .iter()
+            .map(|(name, resolved)| (name.as_str(), resolved))
+    }
 }
 
 /// Parse a `names.h` snippet. Errors name `text.path` and the line.

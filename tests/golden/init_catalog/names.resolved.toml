@@ -1,0 +1,43 @@
+# Draft catalog written by duke3d-mapgen init-catalog.
+# file: names.resolved.toml
+# tool-version: 0.1.0
+# inputs: names.h="names.h"; con="actors.con"; patterns="patterns.toml"; harvest=(none); shareware=(none); theme="default"
+# provenance: names.h #define lines; CON actor/useractor (gamedef.cpp); name-pattern table. Date-free: no clock and no entropy.
+# Drafted entries are reviewed = false. shareware is "unknown" unless a shareware map contained the picnum.
+# Do not use picnum = 0 as a TODO. Placeholder textures omit picnum and set placeholder = true.
+# generate applies the strict catalog rules and refuses placeholders until they are filled.
+
+[[name]]
+name = "ACCESSCARD"
+picnum = 60
+source = "names.h:3"
+
+[[name]]
+name = "AMMOBOX"
+picnum = 31
+source = "names.h:6"
+
+[[name]]
+name = "ENEMYAMMO"
+picnum = 77
+source = "names.h:7"
+
+[[name]]
+name = "LIZTROOP"
+picnum = 1680
+source = "names.h:1"
+
+[[name]]
+name = "MYSTERY"
+picnum = 12
+source = "names.h:5"
+
+[[name]]
+name = "SHOTGUNAMMO"
+picnum = 49
+source = "names.h:2"
+
+[[name]]
+name = "TREE1"
+picnum = 908
+source = "names.h:4"
