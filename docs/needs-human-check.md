@@ -252,3 +252,73 @@ Checklist:
 - [ ] `shareware` is `"unknown"` unless a map passed as `--shareware-maps` contained that picnum. Set `true` or `false` from a shareware GRP. Absence in the files you harvested is not proof.
 - [ ] Placeholder textures have no picnum. Fill wall, floor, ceiling, and door tiles, or harvest your own maps (`--harvest-maps`) and still fill the door: harvest does not guess a door lotag. `picnum = 0` is a real tile, not a blank to fill.
 - [ ] Set `reviewed = true` only after that check. `generate --catalog out/draft-catalog --strict-catalog` should then be the command that proves the catalog is strict-valid. It still will not retexture the map (milestone 8).
+
+## Catalog population (milestone 7)
+
+This milestone places enemies, pickups, and decor from `catalogs/`. The
+shipped catalog is still `reviewed = false`, so `generate --catalog catalogs/`
+prints one unreviewed-summary warning; that is expected. `--strict-catalog`
+and `--shareware` still fail on the shipped catalog until a human reviews it.
+Textures are still the fixture `BRICK` tile (milestone 8).
+
+From the repo root (`/home/miguel/code/duke3d_proc_mapper`). `out/` is
+git-ignored.
+
+```sh
+cargo run -p cli -- generate --seed 1 --rooms 10 --difficulty 3 --catalog catalogs/ --out out/m7_seed1_d3.map
+cargo run -p cli -- generate --seed 1 --rooms 10 --difficulty 1 --catalog catalogs/ --out out/m7_seed1_d1.map
+cargo run -p cli -- generate --seed 1 --rooms 10 --difficulty 5 --catalog catalogs/ --out out/m7_seed1_d5.map
+cargo run -p cli -- generate --seed 1 --rooms 10 --difficulty 3 --catalog catalogs/ --enemies 0.0 --items 0.0 --decor 0.0 --out out/m7_seed1_empty.map
+```
+
+`m7_seed1_d3.map` has the exit first, then catalog enemies (LIZTROOP/PIGCOP/
+LIZMAN), pickups (no ACCESSCARD: keys wait for milestone 8), and TREE1 decor.
+`m7_seed1_d1.map` vs `m7_seed1_d5.map` should show more enemies and higher
+tiers, and fewer scarce ammo/health/armor pickups at difficulty 5.
+`m7_seed1_empty.map` should contain only the nuke-button exit.
+
+### Load in EDuke32
+
+Same `-j` rule as the earlier checks; do not use `-g` for the base GRP.
+
+```sh
+/home/miguel/code/duke3d_proc_mapper/vendor-ref/eduke32/eduke32 \
+  -j /home/miguel/games/duke3d \
+  -map /home/miguel/code/duke3d_proc_mapper/out/m7_seed1_d3.map
+```
+
+Repeat for `out/m7_seed1_d1.map`, `out/m7_seed1_d5.map`, and
+`out/m7_seed1_empty.map`.
+
+Checklist:
+
+- [ ] The process starts and loads the map with no "bad player start point" or sprite errors.
+- [ ] The player starts in the safe start room; no enemy is on top of the start point.
+- [ ] Enemies are visible in monster dens/traps/corridors, attack, and are not stuck in walls or doorways. Compare d1 and d5; d5 feels busier/tougher.
+- [ ] Skill filtering: load with a different in-game skill and confirm enemies whose catalog `min_difficulty` is above the chosen skill are hidden, and the others are present. The shipped entries all have `min_difficulty = 1`; to test higher thresholds use a reviewed test catalog with `min_difficulty = 2..5` (lotag 1..4, with 5 capped at 4).
+- [ ] Ammo/health/armor pickups are visibly rarer at difficulty 5 than difficulty 1; no blue access card is placed yet (milestone 8).
+- [ ] Pickups can be picked up and are not floating or buried. No sprite is on the player start or in front of the nuke button.
+- [ ] TREE1 decor blocks movement; no blocking sprite or enemy blocks a doorway or the 2-tile corridor. Sprites do not visibly stack on each other.
+- [ ] The nuke button still ends the level when used.
+- [ ] `out/m7_seed1_empty.map` has no enemies, pickups, or decor; only the exit remains.
+
+### Open in Mapster32
+
+Same GRP folder and bare `.map` argument as the earlier checks.
+
+```sh
+/home/miguel/code/duke3d_proc_mapper/vendor-ref/eduke32/mapster32 \
+  -j /home/miguel/games/duke3d \
+  /home/miguel/code/duke3d_proc_mapper/out/m7_seed1_d3.map
+```
+
+Checklist:
+
+- [ ] The map opens with no corruption dialog.
+- [ ] Sprite 0 is the nuke button; the other sprites are catalog entries, not `APLAYER`.
+- [ ] No sprite lies on a wall; all sprites sit inside their room/corridor sector with z on the floor (or 8 pixels up for the exit).
+- [ ] Enemy sprites have `statnum` 0 in the file, `xrepeat`/`yrepeat` 40, `clipdist` 80, `cstat` 257, `shade` 0, and `lotag` equal to clipped `min_difficulty`. `pal` 0 is expected in the file; the game may recolor LIZTROOP at spawn.
+- [ ] Pickup sprites have `cstat` 0, `xrepeat`/`yrepeat` 32, `shade` -17, `clipdist` 32, `statnum` 0.
+- [ ] TREE1 decor has `cstat` 257 (`blocking = true` in the catalog); a non-blocking decor entry would have `cstat` 0.
+- [ ] Press `'` then `D` in Mapster32 to cycle the actor skill display and confirm the `lotag` thresholds count actors per skill.
+- [ ] Characters and objects look like what their catalog names claim (the shipped entries are still drafts; see the milestone 5/6 review checklists).
