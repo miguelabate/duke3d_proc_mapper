@@ -80,7 +80,7 @@ CLI flags override the config file. Validate ranges and give clear errors. The p
 
 ## 7. Decoration and population
 - **Placement:** per-room-type spawn tables with weights, so enemy dens and treasure rooms differ.
-- **Rules:** keep sprites away from doorways, inside the room polygon with a wall-clearance margin, with minimum spacing between sprites.
+- **Rules:** keep sprites away from doorways, inside the room polygon with a wall-clearance margin, with minimum spacing between sprites. From milestone 8, decor placement also checks vertical fit: a floor-anchored sprite (`z = floor_z`, `cstat & 128 == 0`) has world height `tile_height * yrepeat * 4` stored z-units (`(tilesiz[picnum].y * yrepeat) << 2`, verified in `vendor-ref/eduke32/source/build/src/engine.cpp`, `spriteheightofsptr`). Only place a decor entry if `rendered_height + (4 << 8) <= floor_z - ceiling_z`; otherwise deterministically skip it and try a smaller eligible entry (do not rescale `yrepeat`).
 - **Budget:** respect the sprite limit and Duke's per-level actor limits.
 - **Ambience:** random shade variation, light sprites, decor clustered along walls and in corners. Decor choice depends on theme and room type.
 - **Difficulty curve:** rooms farther (by graph distance) from the start get tougher enemies. Ammo/health scale inversely with difficulty.
@@ -88,7 +88,7 @@ CLI flags override the config file. Validate ranges and give clear errors. The p
 ## 8. Validation (a generated map is returned only if it passes the checks enabled for the current milestone)
 The validator is incremental: each milestone enables the checks its features need. Do not weaken a check once it is enabled.
 1. Structural (from milestones 1–2): closed loops, reciprocal portals, struct sizes and limits, winding.
-2. Sprites are inside their sectors and not inside walls (from the milestone that first places sprites; the header start sector must be consistent from milestone 1).
+2. Sprites are inside their sectors and not inside walls (from the milestone that first places sprites; the header start sector must be consistent from milestone 1). From milestone 8, also check vertical ceiling clearance: for any sprite with a known `tile_height`, fail if its rendered top (`z - tile_height * yrepeat * 4`, or shifted by half height when `cstat & 128` is set) pokes above `sector.ceiling_z`.
 3. **Reachability** (from milestone 4): graph search from start must reach the exit.
 4. **Key-before-lock** (from milestone 8): every key is reachable before the door it opens.
 5. On failure, retry with a derived seed up to N times, then error out.
@@ -111,7 +111,12 @@ Milestones 1–4 use a tiny verified fixture of tile numbers, with the source of
 5. Catalog schema, loader and validation (section 14), with a tiny hand-written catalog.
 6. `init-catalog` subcommand: `names.h` parsing and draft catalog output (section 14.6). The optional map-harvesting mode (14.6) can follow once the map reader is proven.
 7. Enemies, items and decor driven by catalogs, with difficulty scaling.
-8. Doors, keys, secrets, themes, height variation.
+8. Doors, keys, secrets, themes, height variation, ceiling height, and decor vertical fit:
+   - **Raise default room height:** milestones 1–7 used Mapster32's default `64 << 8` (`16,384` stored z-units: `ceiling_z = -32 << 8`, `floor_z = +32 << 8`, 64 editor pixels), which feels cramped above Duke's `PHEIGHT = 38 << 8` (`9,728` z-units) and clips tall decor like `TREE1` at `yrepeat = 64` (`1` art pixel = `1 << 8` z-units). Raise the default room floor-to-ceiling height to **`128 << 8` (`32,768` stored z-units, 128 editor pixels)** — matching typical shipped Duke3D indoor rooms (~96–160 pixels) with room for jumping and tall props. Height variation across rooms/corridors must never drop below a minimum walkable clearance of **`80 << 8` (`20,480` stored z-units, 80 editor pixels)**.
+   - **Decor vertical fit:** before placing a decor sprite at `z = floor_z`, compute its world height `tile_height * yrepeat * 4` stored z-units (verified against `vendor-ref/eduke32/source/build/src/engine.cpp:12590`, `spriteheightofsptr`) and require `rendered_height + (4 << 8) <= floor_z - ceiling_z` (4 editor pixels of ceiling margin). If an entry does not fit, deterministically **skip it and try a smaller eligible entry** rather than rescaling `yrepeat`, so art proportions stay intact.
+   - **Tile-height source:** the generator does not read the GRP at runtime, so `decor.toml` gains an optional `tile_height` field (ART height in pixels, `> 0`), filled during catalog review or harvested by `init-catalog --art <dir or TILES*.ART>` from user-supplied ART headers (never committing ART/GRP files). If `tile_height` is omitted, fall back to a conservative 64 px default and emit a warning so tall decor is flagged for review.
+   - **Validator:** add a ceiling-clearance check (section 8) that flags any sprite with a known `tile_height` whose top pokes above `sector.ceiling_z`.
+   - **Goldens:** raising the default ceiling height will intentionally change the existing no-catalog map goldens (`tests/golden/*.map`). Regenerate them as part of milestone 8 and record the change in `docs/decisions.md`.
 9. CLI polish, config file, batch generation, docs.
 
 ## 12. Non-goals for v1
@@ -217,6 +222,7 @@ catalogs/
 | `weight` | number | relative likelihood within its group |
 | `clearance` | int | free radius needed |
 | `blocking` | bool | whether it blocks movement (verify in engine/CON data) |
+| `tile_height` | int (optional, ART pixels > 0) | tile pixel height (`tilesiz[picnum].y`) for vertical ceiling-fit checks (milestone 8); filled by review or `init-catalog --art` |
 | `room_types` | list (optional) | restrict to certain room types |
 | `shareware`, `reviewed`, `source` | as above | |
 
@@ -296,6 +302,7 @@ cli init-catalog --names-h <path> --out catalogs/
     [--con <GAME.CON / DEFS.CON path>...]
     [--harvest-maps <dir or file list>]
     [--shareware-maps <dir or file list>]
+    [--art <dir or TILES*.ART>...] # optional (milestone 8): harvest tilesiz.y into tile_height
     [--theme-name <name>]          # name for a single default theme (default: "default")
     [--merge]                      # keep existing reviewed=true entries, add only new names
     [--force]                      # overwrite existing files
