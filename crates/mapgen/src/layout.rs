@@ -50,7 +50,10 @@ use crate::mapfile::{
 use crate::params::{GenerateError, GenerateParams};
 use crate::populate::{self, Area, BuildRect, Portal};
 use crate::portals::{self, NO_SECTOR, NO_WALL};
-use crate::room::{self, EDITOR_HALF_HEIGHT_PIXELS, EDITOR_YREPEAT, STANDING_OFFSET_PIXELS};
+use crate::room::{
+    self, DEFAULT_HALF_HEIGHT_PIXELS, DEFAULT_ROOM_HEIGHT_PIXELS, EDITOR_YREPEAT,
+    MAX_FLOOR_STEP_PIXELS, MIN_CLEARANCE_PIXELS, STANDING_OFFSET_PIXELS,
+};
 use crate::units::{BuildAngle, BuildXy, PicNum, ScaledZ, TILE_XY};
 use crate::validate;
 
@@ -157,7 +160,76 @@ fn build_layout(params: &GenerateParams, rng: &mut ChaCha8Rng) -> Result<Layout,
     check_tree(&layout)?;
     place_loops(&mut layout, params.loops, rng)?;
     layout.start = choose_start(&layout.rooms);
+    assign_heights(&mut layout, rng)?;
     Ok(layout)
+}
+
+/// Deterministic floor and ceiling variation (milestone 8).
+///
+/// Every room gets a floor offset in `-8..=8` editor pixels (in 4-pixel steps)
+/// and a clearance of 96, 112, 128, or 144 pixels. The start room stays at the
+/// default 128-pixel height and base floor elevation, matching the documented
+/// default and the hand-built maps. A corridor's floor is the midpoint of its
+/// endpoint rooms' floors, so every portal step is at most 8 pixels: well
+/// under Duke's verified `autostep` of 20 pixels (`premap.cpp` 681-682) and
+/// inside our conservative 16-pixel policy limit. Clearances never drop below
+/// `80 << 8` (SPEC.md 11.8). See `docs/decisions.md`.
+fn assign_heights(layout: &mut Layout, rng: &mut ChaCha8Rng) -> Result<(), GenerateError> {
+    if layout.rooms.is_empty() {
+        return Err(GenerateError::Internal("layout has no rooms".to_string()));
+    }
+    let base_floor = DEFAULT_HALF_HEIGHT_PIXELS;
+    for (index, room) in layout.rooms.iter_mut().enumerate() {
+        if index == layout.start {
+            room.floor_pixels = base_floor;
+            room.clearance_pixels = DEFAULT_ROOM_HEIGHT_PIXELS;
+            continue;
+        }
+        // Two draws per non-start room: 4-pixel floor step and clearance.
+        let floor_step = rng.gen_range(-2i32..=2);
+        let floor_pixels = base_floor + floor_step * 4;
+        let clearance_choices = [96i32, 112, 128, 144];
+        let clearance_pixels = clearance_choices[rng.gen_range(0..clearance_choices.len())];
+        debug_assert!(clearance_pixels >= MIN_CLEARANCE_PIXELS);
+        room.floor_pixels = floor_pixels;
+        room.clearance_pixels = clearance_pixels;
+    }
+    for corridor in layout.corridors.iter_mut() {
+        let a = layout.rooms[corridor.edge.0].floor_pixels;
+        let b = layout.rooms[corridor.edge.1].floor_pixels;
+        let floor_pixels = (a + b) / 2;
+        if (floor_pixels - a).abs() > MAX_FLOOR_STEP_PIXELS
+            || (floor_pixels - b).abs() > MAX_FLOOR_STEP_PIXELS
+        {
+            return Err(GenerateError::Internal(format!(
+                "corridor floor step exceeds {MAX_FLOOR_STEP_PIXELS} pixels"
+            )));
+        }
+        // Corridor clearances also vary but stay at or above the minimum.
+        let clearance_choices = [88i32, 96, 104, 112];
+        let clearance_pixels = clearance_choices[rng.gen_range(0..clearance_choices.len())];
+        corridor.floor_pixels = floor_pixels;
+        corridor.clearance_pixels = clearance_pixels;
+    }
+    // Guard the invariants the generator promises. If a future edit changes
+    // the choice tables, this catches it before a map is emitted.
+    for room in &layout.rooms {
+        if room.clearance_pixels < MIN_CLEARANCE_PIXELS {
+            return Err(GenerateError::Internal(format!(
+                "room clearance {} is below the minimum {MIN_CLEARANCE_PIXELS} pixels",
+                room.clearance_pixels
+            )));
+        }
+    }
+    for corridor in &layout.corridors {
+        if corridor.clearance_pixels < MIN_CLEARANCE_PIXELS {
+            return Err(GenerateError::Internal(format!(
+                "corridor clearance {} is below the minimum {MIN_CLEARANCE_PIXELS} pixels",
+                corridor.clearance_pixels
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Smallest square whose leaf capacity is at least `rooms`.
@@ -252,6 +324,9 @@ fn build_node(
             rect,
             partition,
             doors: no_openings(),
+            // Filled by `assign_heights` once the whole layout exists.
+            floor_pixels: DEFAULT_HALF_HEIGHT_PIXELS,
+            clearance_pixels: DEFAULT_ROOM_HEIGHT_PIXELS,
         });
         return Ok(Node::Leaf { room });
     }
@@ -737,7 +812,13 @@ fn add_straight(layout: &mut Layout, low: usize, high: usize, split_vertical: bo
         door,
         id_high,
     );
-    layout.corridors.push(Corridor { rect, openings });
+    layout.corridors.push(Corridor {
+        rect,
+        openings,
+        edge: (low.min(high), low.max(high)),
+        floor_pixels: DEFAULT_HALF_HEIGHT_PIXELS,
+        clearance_pixels: DEFAULT_ROOM_HEIGHT_PIXELS,
+    });
     layout.edges.push((low.min(high), low.max(high)));
 }
 
@@ -922,7 +1003,13 @@ fn commit_jog(
             door_low,
             id_spine_low,
         );
-        layout.corridors.push(Corridor { rect, openings });
+        layout.corridors.push(Corridor {
+            rect,
+            openings,
+            edge: (low.min(high), low.max(high)),
+            floor_pixels: DEFAULT_HALF_HEIGHT_PIXELS,
+            clearance_pixels: DEFAULT_ROOM_HEIGHT_PIXELS,
+        });
     }
 
     let mut spine_openings = no_openings();
@@ -941,6 +1028,9 @@ fn commit_jog(
     layout.corridors.push(Corridor {
         rect: pieces.spine,
         openings: spine_openings,
+        edge: (low.min(high), low.max(high)),
+        floor_pixels: DEFAULT_HALF_HEIGHT_PIXELS,
+        clearance_pixels: DEFAULT_ROOM_HEIGHT_PIXELS,
     });
 
     let mut high_openings = no_openings();
@@ -959,6 +1049,9 @@ fn commit_jog(
     layout.corridors.push(Corridor {
         rect: pieces.approach_high,
         openings: high_openings,
+        edge: (low.min(high), low.max(high)),
+        floor_pixels: DEFAULT_HALF_HEIGHT_PIXELS,
+        clearance_pixels: DEFAULT_ROOM_HEIGHT_PIXELS,
     });
 
     layout.edges.push((low.min(high), low.max(high)));
@@ -1086,7 +1179,7 @@ fn emit_map(
             order.push(index);
         }
     }
-    for room_index in order {
+    for &room_index in &order {
         let walls = emit_rect(
             layout.rooms[room_index].rect,
             &layout.rooms[room_index].doors,
@@ -1104,13 +1197,26 @@ fn emit_map(
         .map(|wall| wall_from_draft(&draft, wall))
         .collect::<Result<Vec<_>, _>>()?;
 
-    let ceiling_z = ScaledZ::from_pixels(-EDITOR_HALF_HEIGHT_PIXELS);
-    let floor_z = ScaledZ::from_pixels(EDITOR_HALF_HEIGHT_PIXELS);
-    // Same standing camera as milestones 1 and 2. Every sector uses the editor
-    // default height, so the step across a portal is 0. Height variation is
-    // milestone 8 (`docs/decisions.md`).
-    let start_z = ScaledZ::from_pixels(EDITOR_HALF_HEIGHT_PIXELS - STANDING_OFFSET_PIXELS);
+    // Gather each sector's height in emission order: start room, the other
+    // rooms in index order, then corridors.
+    let mut sector_floors = Vec::with_capacity(ranges.len());
+    for &room_index in &order {
+        let room = &layout.rooms[room_index];
+        sector_floors.push((room.floor_pixels, room.clearance_pixels));
+    }
+    for corridor in &layout.corridors {
+        sector_floors.push((corridor.floor_pixels, corridor.clearance_pixels));
+    }
+    if sector_floors.len() != ranges.len() {
+        return Err(GenerateError::Internal(
+            "sector range order does not match room/corridor order".to_string(),
+        ));
+    }
+
+    // Standing camera is always the start room's floor minus Duke's
+    // floorzoffset (40 pixels), so it follows the start room's base height.
     let start_room = &layout.rooms[layout.start];
+    let start_z = ScaledZ::from_pixels(start_room.floor_pixels - STANDING_OFFSET_PIXELS);
     let start_x = scale_tile(start_room.rect.x + start_room.rect.w / 2)?;
     let start_y = scale_tile(start_room.rect.y + start_room.rect.h / 2)?;
     // Room graph, not the portal graph. A corridor is a sector between rooms,
@@ -1119,12 +1225,14 @@ fn emit_map(
     // exit belongs in a room. `farthest_room` breaks ties by the smaller index.
     let exit_room = exit::farthest_room(layout.rooms.len(), &layout.edges, layout.start);
     let exit_sector = room_sector(layout.start, layout.rooms.len(), exit_room);
+    let exit_floor_pixels = layout.rooms[exit_room].floor_pixels;
+    let exit_floor_z = ScaledZ::from_pixels(exit_floor_pixels);
     let range = &ranges[exit_sector as usize];
     let exit_sprite = exit::place_in_sector(
         &walls,
         range.wallptr,
         range.wallnum,
-        floor_z,
+        exit_floor_z,
         exit_sector,
         (start_x, start_y),
         (1, 0),
@@ -1132,12 +1240,16 @@ fn emit_map(
     .map_err(|err| GenerateError::Internal(err.to_string()))?;
     let sectors = ranges
         .iter()
-        .map(|range| editor_sector(range, ceiling_z, floor_z))
+        .zip(sector_floors.iter())
+        .map(|(range, &(floor_pixels, clearance_pixels))| {
+            let floor_z = ScaledZ::from_pixels(floor_pixels);
+            let ceiling_z = ScaledZ::from_pixels(floor_pixels - clearance_pixels);
+            editor_sector(range, ceiling_z, floor_z)
+        })
         .collect();
 
-    // Population draws only when a catalog was supplied. Without one this
-    // block does nothing and the RNG is not advanced any further, so the
-    // no-catalog maps stay byte-identical to milestones 3-6.
+    // Population draws only when a catalog was supplied. Heights are stored
+    // per area so each sprite sits on its own sector's floor.
     let populated = match catalog {
         Some(catalog) => {
             let areas = build_areas(layout)?;
@@ -1151,7 +1263,6 @@ fn emit_map(
                 &layout.edges,
                 (start_x, start_y),
                 (exit_sprite.x, exit_sprite.y),
-                floor_z,
                 rng,
             )
         }
@@ -1194,6 +1305,9 @@ fn build_areas(layout: &Layout) -> Result<Vec<Area>, GenerateError> {
             rect,
             portals,
             room: Some(room_index),
+            floor_z: ScaledZ::from_pixels(room.floor_pixels),
+            ceiling_z: ScaledZ::from_pixels(room.floor_pixels - room.clearance_pixels),
+            door: false,
         });
     }
     for (corridor_index, corridor) in layout.corridors.iter().enumerate() {
@@ -1212,6 +1326,9 @@ fn build_areas(layout: &Layout) -> Result<Vec<Area>, GenerateError> {
             rect,
             portals,
             room: None,
+            floor_z: ScaledZ::from_pixels(corridor.floor_pixels),
+            ceiling_z: ScaledZ::from_pixels(corridor.floor_pixels - corridor.clearance_pixels),
+            door: false,
         });
     }
     Ok(areas)
@@ -1702,11 +1819,20 @@ struct Room {
     rect: TileRect,
     partition: TileRect,
     doors: [Vec<Opening>; 4],
+    /// Floor elevation in editor pixels (z = this << 8). Base is 64.
+    floor_pixels: i32,
+    /// Floor-to-ceiling clearance in editor pixels. Always >= 80.
+    clearance_pixels: i32,
 }
 
 struct Corridor {
     rect: TileRect,
     openings: [Vec<Opening>; 4],
+    /// The room pair this corridor connects. Used for height blending and
+    /// door/key planning.
+    edge: (usize, usize),
+    floor_pixels: i32,
+    clearance_pixels: i32,
 }
 
 struct Layout {
@@ -1933,6 +2059,48 @@ mod tests {
     }
 
     #[test]
+    fn generated_rooms_and_corridors_have_varied_heights_within_bounds() {
+        let map = generate(&params(1, 10, 2, 6, 10)).expect("seed 1");
+        let mut floor_values = std::collections::BTreeSet::new();
+        let mut clearance_values = std::collections::BTreeSet::new();
+        for sector in &map.sectors {
+            let clearance = sector.floor_z.get() - sector.ceiling_z.get();
+            assert!(
+                clearance >= 80 << 8,
+                "clearance {clearance} is below the 80 << 8 minimum"
+            );
+            floor_values.insert(sector.floor_z.get());
+            clearance_values.insert(clearance);
+        }
+        assert!(
+            floor_values.len() > 1,
+            "seed 1 should vary floor elevations"
+        );
+        assert!(
+            clearance_values.len() > 1,
+            "seed 1 should vary ceiling heights"
+        );
+        // Portal steps are checked directly from the sector graph.
+        for (index, sector) in map.sectors.iter().enumerate() {
+            let start = sector.wallptr as usize;
+            let end = start + sector.wallnum as usize;
+            for wall in &map.walls[start..end] {
+                if wall.nextsector < 0 {
+                    continue;
+                }
+                let other = &map.sectors[wall.nextsector as usize];
+                let step = (sector.floor_z.get() - other.floor_z.get()).abs();
+                assert!(
+                    step <= (MAX_FLOOR_STEP_PIXELS << 8),
+                    "sector {index} to {} floor step {step} exceeds {} editor pixels",
+                    wall.nextsector,
+                    MAX_FLOOR_STEP_PIXELS
+                );
+            }
+        }
+    }
+
+    #[test]
     fn generated_maps_keep_milestone_2_portal_rules() {
         let map = generate(&params(1, 8, 1, 6, 10)).expect("seed 1");
         assert_eq!(
@@ -1944,7 +2112,8 @@ mod tests {
         assert_ne!(map.sprites[0].picnum.get(), 1405, "no APLAYER sprite");
         assert_eq!(map.start.sector, 0);
         assert_eq!(map.start.angle.get(), 0);
-        assert_eq!(map.start.z, ScaledZ::from_pixels(-8));
+        // The start room stays at the default 128-pixel height and base floor.
+        assert_eq!(map.start.z, ScaledZ::from_pixels(24));
         let start_sector = &map.sectors[0];
         let points = (start_sector.wallptr as usize
             ..start_sector.wallptr as usize + start_sector.wallnum as usize)
@@ -1953,8 +2122,11 @@ mod tests {
         assert!(point_in_polygon(map.start.x, map.start.y, &points));
 
         for sector in &map.sectors {
-            assert_eq!(sector.ceiling_z, ScaledZ::from_pixels(-32));
-            assert_eq!(sector.floor_z, ScaledZ::from_pixels(32));
+            let clearance = sector.floor_z.get() - sector.ceiling_z.get();
+            assert!(
+                clearance >= 80 << 8,
+                "walkable clearance must stay >= 80 px, got {clearance}"
+            );
             assert_eq!(sector.ceiling_picnum, BRICK);
             assert_eq!(sector.floor_picnum, BRICK);
             assert_eq!(sector.lotag, 0);

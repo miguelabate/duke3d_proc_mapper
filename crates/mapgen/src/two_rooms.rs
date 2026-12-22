@@ -30,7 +30,7 @@ use crate::mapfile::{
     MAP_VERSION,
 };
 use crate::portals::{self, SplitError, NO_SECTOR, NO_WALL};
-use crate::room::{self, EDITOR_HALF_HEIGHT_PIXELS, EDITOR_YREPEAT, STANDING_OFFSET_PIXELS};
+use crate::room::{self, DEFAULT_HALF_HEIGHT_PIXELS, EDITOR_YREPEAT, STANDING_OFFSET_PIXELS};
 use crate::units::{BuildAngle, BuildXy, PicNum, ScaledZ, TileCount};
 use crate::validate::{self, ValidationError};
 
@@ -149,14 +149,13 @@ fn build_two_rooms() -> Result<Map, TwoRoomsError> {
     draft.pair(room_b_portal, corridor_to_b, CORRIDOR_SECTOR, FAR_SECTOR);
     draft.assign_repeats();
 
-    let ceiling_z = ScaledZ::from_pixels(-EDITOR_HALF_HEIGHT_PIXELS);
-    let floor_z = ScaledZ::from_pixels(EDITOR_HALF_HEIGHT_PIXELS);
+    let ceiling_z = ScaledZ::from_pixels(-DEFAULT_HALF_HEIGHT_PIXELS);
+    let floor_z = ScaledZ::from_pixels(DEFAULT_HALF_HEIGHT_PIXELS);
     // Same standing camera as the milestone 1 room: floor minus Duke's
-    // floorzoffset. All three sectors share these heights, so the step across
-    // a portal is 0. `cliptestsector` only clips a step taller than
-    // `CLIPCURBHEIGHT` once the player is past `autostep`; 0 is inside that.
-    // See docs/verify.md.
-    let start_z = ScaledZ::from_pixels(EDITOR_HALF_HEIGHT_PIXELS - STANDING_OFFSET_PIXELS);
+    // floorzoffset. All three sectors share the 128-pixel default height, so
+    // the step across a portal is 0. Height variation across rooms/corridors
+    // is applied by the seeded layout generator, not this hand-built map.
+    let start_z = ScaledZ::from_pixels(DEFAULT_HALF_HEIGHT_PIXELS - STANDING_OFFSET_PIXELS);
     let start_xy = (
         BuildXy::from_tiles(TileCount::new(ROOM_TILES / 2)),
         BuildXy::from_tiles(TileCount::new(ROOM_TILES / 2)),
@@ -347,7 +346,7 @@ mod tests {
         assert_eq!(map.start.x.get(), 4096);
         assert_eq!(map.start.y.get(), 4096);
         assert_eq!(map.start.angle.get(), 0);
-        assert_eq!(map.start.z, ScaledZ::from_pixels(-8));
+        assert_eq!(map.start.z, ScaledZ::from_pixels(24));
 
         assert_eq!(map.sectors[0].wallptr, 0);
         assert_eq!(map.sectors[0].wallnum, 6);
@@ -357,8 +356,13 @@ mod tests {
         assert_eq!(map.sectors[2].wallnum, 6);
 
         for sector in &map.sectors {
-            assert_eq!(sector.ceiling_z, ScaledZ::from_pixels(-32));
-            assert_eq!(sector.floor_z, ScaledZ::from_pixels(32));
+            assert_eq!(sector.ceiling_z, ScaledZ::from_pixels(-64));
+            assert_eq!(sector.floor_z, ScaledZ::from_pixels(64));
+            assert_eq!(
+                sector.floor_z.get() - sector.ceiling_z.get(),
+                128 << 8,
+                "default room height is 128 editor pixels"
+            );
             assert_eq!(sector.ceiling_picnum, BRICK);
             assert_eq!(sector.floor_picnum, BRICK);
             assert_eq!(sector.lotag, 0);

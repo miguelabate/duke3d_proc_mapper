@@ -137,8 +137,14 @@ pub(crate) struct Area {
     pub sector: i16,
     pub rect: BuildRect,
     pub portals: Vec<Portal>,
-    /// `Some(room index)` for a room; `None` for a corridor.
+    /// `Some(room index)` for a room; `None` for a corridor or door sector.
     pub room: Option<usize>,
+    /// This sector's floor and ceiling, in stored z units.
+    pub floor_z: ScaledZ,
+    pub ceiling_z: ScaledZ,
+    /// Door sectors are in the graph (so corridor reachability can cross them)
+    /// but receive no catalog sprites and no decor.
+    pub door: bool,
 }
 
 /// Assign a room type to every room.
@@ -362,7 +368,6 @@ pub(crate) fn populate(
     edges: &[(usize, usize)],
     start_point: (BuildXy, BuildXy),
     exit_point: (BuildXy, BuildXy),
-    floor_z: ScaledZ,
     rng: &mut ChaCha8Rng,
 ) -> Vec<Sprite> {
     let room_types = assign_room_types(room_count, start_room, exit_room, rng);
@@ -387,6 +392,14 @@ pub(crate) fn populate(
     let decor_density = params.decor_density.unwrap_or(DEFAULT_DECOR_DENSITY);
 
     for (area_index, area) in areas.iter().enumerate() {
+        if area.door {
+            continue;
+        }
+        debug_assert!(
+            area.floor_z.get() - area.ceiling_z.get() >= 80 << 8,
+            "walkable area clearance must stay >= 80 px"
+        );
+        let floor_z = area.floor_z;
         let is_corridor = area.room.is_none();
         let room_type = match area.room {
             Some(room) => room_types.get(room).copied().unwrap_or(RoomType::Empty),
@@ -455,7 +468,6 @@ pub(crate) fn populate(
             params.difficulty,
             pickup_slots,
             area,
-            floor_z,
             &mut pickup_used,
             &mut placed,
             &mut sprites,
@@ -624,7 +636,6 @@ fn place_pickups(
     difficulty: u8,
     base_slots: u32,
     area: &Area,
-    floor_z: ScaledZ,
     pickup_used: &mut [bool],
     placed: &mut Vec<Placed>,
     sprites: &mut Vec<Sprite>,
@@ -715,7 +726,7 @@ fn place_pickups(
                 exit_point,
             ) {
                 let (x, y) = (BuildXy::new(x), BuildXy::new(y));
-                sprites.push(pickup_sprite(pickup, x, y, floor_z, area.sector));
+                sprites.push(pickup_sprite(pickup, x, y, area.floor_z, area.sector));
                 placed.push(Placed {
                     x: i64::from(x.get()),
                     y: i64::from(y.get()),
@@ -1029,6 +1040,9 @@ mod tests {
             rect: rect(0, 0, w, h),
             portals: Vec::new(),
             room: Some(0),
+            floor_z: ScaledZ::from_pixels(64),
+            ceiling_z: ScaledZ::from_pixels(-64),
+            door: false,
         }
     }
 
@@ -1212,7 +1226,6 @@ mod tests {
             5,
             6,
             &area,
-            ScaledZ::from_pixels(32),
             &mut used,
             &mut placed,
             &mut sprites,
@@ -1229,7 +1242,7 @@ mod tests {
 
     #[test]
     fn placement_keeps_clear_of_walls_sprites_and_doorways() {
-        let floor = ScaledZ::from_pixels(32);
+        let floor = ScaledZ::from_pixels(64);
         let mut area = one_room_area(8, 8);
         // Doorway on the west wall, 2 tiles centered: y 3..5.
         area.portals.push(Portal {
@@ -1257,10 +1270,10 @@ mod tests {
             &[],
             far_start,
             far_exit,
-            floor,
             &mut rng,
         );
         assert_eq!(placed_sprites.len(), 1, "scatter placed the decor");
+        assert_eq!(placed_sprites[0].z, floor);
         let sprite = &placed_sprites[0];
         assert!(
             sprite.x.get() >= 768,
@@ -1313,7 +1326,7 @@ mod tests {
 
     #[test]
     fn placement_modes_put_decor_in_the_expected_part_of_a_room() {
-        let floor = ScaledZ::from_pixels(32);
+        let _floor = ScaledZ::from_pixels(64);
         let area = one_room_area(8, 8);
         let far = (BuildXy::new(-10_000), BuildXy::new(-10_000));
         let far2 = (BuildXy::new(-9000), BuildXy::new(-9000));
@@ -1360,7 +1373,6 @@ mod tests {
                 &[],
                 far,
                 far2,
-                floor,
                 &mut rng,
             );
             let sprite = sprites
