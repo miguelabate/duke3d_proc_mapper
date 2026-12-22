@@ -235,6 +235,51 @@ fn keys_locks_secrets_and_theme_validate_across_seeds_and_difficulties() {
 }
 
 #[test]
+fn multiple_key_colors_place_matching_keys_and_locked_switch_palettes() {
+    use mapgen::catalog::KeyColor;
+
+    let mut catalog = shipped_catalog();
+    let blue = catalog
+        .pickups
+        .iter()
+        .find(|pickup| pickup.kind == mapgen::catalog::PickupKind::Key)
+        .expect("shipped blue key")
+        .clone();
+    for color in [KeyColor::Red, KeyColor::Yellow] {
+        let mut key = blue.clone();
+        key.key_color = Some(color);
+        catalog.pickups.push(key);
+    }
+    let params = GenerateParams::try_new_with_population(1, 10, 0, 6, 10, 3, None, None, None)
+        .unwrap()
+        .with_features(true, 0);
+    let map = generate_with_catalog(&params, &catalog).expect("three-color key layout");
+    mapgen::validate(&map).expect("three-color keys validate");
+    let key_pals: std::collections::BTreeSet<u8> = map
+        .sprites
+        .iter()
+        .filter(|sprite| sprite.picnum.get() == 60)
+        .map(|sprite| sprite.pal)
+        .collect();
+    assert_eq!(key_pals, [0, 21, 23].into_iter().collect());
+    let switch_pals: std::collections::BTreeSet<u8> = map
+        .walls
+        .iter()
+        .filter(|wall| wall.picnum.get() == 130)
+        .map(|wall| wall.pal)
+        .collect();
+    assert_eq!(switch_pals, [0, 21, 23].into_iter().collect());
+    assert_eq!(
+        map.sprites
+            .iter()
+            .filter(|sprite| sprite.picnum.get() == 4)
+            .count(),
+        3,
+        "one locked-door activator per key color"
+    );
+}
+
+#[test]
 fn too_many_secret_rooms_is_a_clean_error() {
     let catalog = shipped_catalog();
     let params = GenerateParams::try_new_with_population(1, 4, 0, 6, 10, 3, None, None, None)
