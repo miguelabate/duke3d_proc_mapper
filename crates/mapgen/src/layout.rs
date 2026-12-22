@@ -40,11 +40,13 @@ use rand::Rng;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-use crate::catalog::{Catalog, DoorTile, Shareware, SurfaceTile, Theme};
+use crate::catalog::{
+    Catalog, DoorTile, KeyColor, PickupKind, RoomType, Shareware, SurfaceTile, Theme,
+};
 use crate::exit;
-use crate::fixture::BRICK;
+use crate::fixture::{ACCESSSWITCH, ACTIVATORLOCKED, BRICK, ST_CEILING_DOOR, ST_SECRET_ROOM};
 use crate::mapfile::{
-    Map, PlayerStart, Sector, Wall, CSTAT_WALL_BLOCK, CSTAT_WALL_BLOCK_HITSCAN, EXTRA_NONE,
+    Map, PlayerStart, Sector, Sprite, Wall, CSTAT_WALL_BLOCK, CSTAT_WALL_BLOCK_HITSCAN, EXTRA_NONE,
     MAP_VERSION,
 };
 use crate::params::{GenerateError, GenerateParams};
@@ -118,8 +120,9 @@ fn generate_impl(params: &GenerateParams, catalog: Option<&Catalog>) -> Result<M
     // `seed_from_u64` is the only place the seed enters. Later draws read this
     // generator and nothing else.
     let mut rng = ChaCha8Rng::seed_from_u64(params.seed);
-    let layout = build_layout(params, &mut rng)?;
-    let map = emit_map(&layout, catalog, params, &mut rng)?;
+    let mut layout = build_layout(params, &mut rng)?;
+    let plan = plan_features(&mut layout, params, catalog, &mut rng)?;
+    let map = emit_map(&layout, &plan, catalog, params, &mut rng)?;
     // Collect known ART heights from the catalog's decor rows. Entries without
     // `tile_height` use the same conservative default placement used, so the
     // validator enforces what placement planned for.
@@ -132,8 +135,26 @@ fn generate_impl(params: &GenerateParams, catalog: Option<&Catalog>) -> Result<M
         }
         heights
     });
+    let key_picnums: Vec<i16> = catalog
+        .map(|catalog| {
+            let mut picnums: Vec<i16> = catalog
+                .pickups
+                .iter()
+                .filter(|pickup| pickup.kind == PickupKind::Key)
+                .map(|pickup| pickup.picnum.get())
+                .collect();
+            picnums.sort_unstable();
+            picnums.dedup();
+            picnums
+        })
+        .unwrap_or_default();
     let context = validate::ValidationContext {
         tile_heights: tile_heights.as_ref(),
+        key_picnums: if key_picnums.is_empty() {
+            None
+        } else {
+            Some(&key_picnums)
+        },
     };
     validate::validate_with_context(&map, &context)?;
     Ok(map)
@@ -164,6 +185,7 @@ fn build_layout(params: &GenerateParams, rng: &mut ChaCha8Rng) -> Result<Layout,
     let mut layout = Layout {
         rooms,
         corridors: Vec::new(),
+        doors: Vec::new(),
         edges: Vec::new(),
         splits: Vec::new(),
         start: 0,
@@ -245,6 +267,483 @@ fn assign_heights(layout: &mut Layout, rng: &mut ChaCha8Rng) -> Result<(), Gener
         }
     }
     Ok(())
+}
+
+/// Plan doors, optional keys/locked doors, secret rooms, and room types.
+///
+/// Door placement is deterministic from the layout geometry: every room
+/// connection whose room-facing corridor end is a full 2-tile side and has at
+/// least 2 tiles of passage length gets one door sector carved from that end.
+/// Keys/locks only activate when `--keys` is set and a catalog supplies key
+/// pickups. Locked doors are chosen on room-graph bottlenecks (bridges that
+/// separate start and exit first), and keys are placed in rooms reachable
+/// from the start without crossing any locked door. Secret rooms are chosen
+/// from unused interior rooms. See `docs/decisions.md`.
+fn plan_features(
+    layout: &mut Layout,
+    params: &GenerateParams,
+    catalog: Option<&Catalog>,
+    rng: &mut ChaCha8Rng,
+) -> Result<FeaturePlan, GenerateError> {
+    let room_count = layout.rooms.len();
+    let exit_room = exit::farthest_room(room_count, &layout.edges, layout.start);
+    let key_colors = catalog_key_colors(params.keys, catalog)?;
+
+    // Collect every geometrically valid door candidate before mutating any
+    // corridor. Each connection gets at most one door.
+    let mut candidate_lists = collect_door_candidates(layout);
+    for list in candidate_lists.values_mut() {
+        list.sort_by_key(|candidate| (candidate.corridor_index, candidate.side.index()));
+    }
+    let eligible_connections: std::collections::BTreeSet<usize> =
+        candidate_lists.keys().copied().collect();
+
+    // Choose locked connections on bottlenecks. Bridges that separate start
+    // and exit come first, then other bridges, then any remaining door-able
+    // connection as a fallback. Each key color gets one locked door.
+    let mut locked_connections: std::collections::BTreeMap<usize, (KeyColor, i16)> =
+        std::collections::BTreeMap::new();
+    if !key_colors.is_empty() {
+        let distances_from_exit = room_graph_distances(room_count, &layout.edges, exit_room);
+        let eligible_sorted = {
+            let mut list: Vec<usize> = eligible_connections.iter().copied().collect();
+            list.sort_by_key(|&connection| {
+                let (a, b) = layout.edges[connection];
+                (
+                    distances_from_exit[a].min(distances_from_exit[b]),
+                    connection,
+                )
+            });
+            list
+        };
+        let mut ordered = Vec::new();
+        let push_unique = |connections: &mut Vec<usize>, connection: usize| {
+            if !connections.contains(&connection) {
+                connections.push(connection);
+            }
+        };
+        for &connection in &eligible_sorted {
+            let reachable_without =
+                graph_reachable(room_count, &layout.edges, layout.start, Some(connection));
+            if !reachable_without[exit_room] {
+                push_unique(&mut ordered, connection);
+            }
+        }
+        for &connection in &eligible_sorted {
+            let reachable_without =
+                graph_reachable(room_count, &layout.edges, layout.start, Some(connection));
+            if reachable_without.iter().any(|seen| !seen) {
+                push_unique(&mut ordered, connection);
+            }
+        }
+        for &connection in &eligible_sorted {
+            push_unique(&mut ordered, connection);
+        }
+        if ordered.len() < key_colors.len() {
+            return Err(GenerateError::NotEnoughLockedDoors {
+                keys: key_colors.len(),
+                available: ordered.len(),
+            });
+        }
+        for (index, (&connection, &color)) in ordered.iter().zip(key_colors.iter()).enumerate() {
+            let tag = 256i16
+                .checked_add(
+                    i16::try_from(index)
+                        .map_err(|_| GenerateError::Internal("too many locks".to_string()))?,
+                )
+                .ok_or_else(|| GenerateError::Internal("door lock tag overflow".to_string()))?;
+            locked_connections.insert(connection, (color, tag));
+        }
+    }
+
+    // Rooms reachable from start without crossing any locked door. Keys go
+    // here, so every key is reachable before its own lock.
+    let locked_set: std::collections::BTreeSet<usize> =
+        locked_connections.keys().copied().collect();
+    let start_component =
+        graph_reachable_excluding(room_count, &layout.edges, layout.start, &locked_set);
+    let distances_from_start = room_graph_distances(room_count, &layout.edges, layout.start);
+
+    let mut key_rooms = Vec::new();
+    if !key_colors.is_empty() {
+        let mut available: Vec<usize> = (0..room_count)
+            .filter(|&room| {
+                start_component[room]
+                    && room != layout.start
+                    && !(room_count > 1 && room == exit_room)
+            })
+            .collect();
+        available.sort_by_key(|&room| (std::cmp::Reverse(distances_from_start[room]), room));
+        if available.len() < key_colors.len() && start_component[layout.start] {
+            available.push(layout.start);
+        }
+        if available.len() < key_colors.len() {
+            return Err(GenerateError::NotEnoughKeyRooms {
+                keys: key_colors.len(),
+                available: available.len(),
+            });
+        }
+        for (index, &color) in key_colors.iter().enumerate() {
+            key_rooms.push((available[index], color));
+        }
+    }
+    let key_room_indices: Vec<usize> = key_rooms.iter().map(|(room, _)| *room).collect();
+
+    // Secret rooms: unused interior rooms (not start/exit/key room).
+    let mut secret_available: Vec<usize> = (0..room_count)
+        .filter(|&room| {
+            room != layout.start
+                && !(room_count > 1 && room == exit_room)
+                && !key_room_indices.contains(&room)
+        })
+        .collect();
+    if params.secrets as usize > secret_available.len() {
+        return Err(GenerateError::TooManySecrets {
+            requested: params.secrets,
+            available: secret_available.len() as u32,
+        });
+    }
+    secret_available.shuffle(rng);
+    let secret_rooms: Vec<usize> = secret_available
+        .into_iter()
+        .take(params.secrets as usize)
+        .collect();
+
+    let room_types = populate::assign_room_types_planned(
+        room_count,
+        layout.start,
+        exit_room,
+        &key_room_indices,
+        &secret_rooms,
+        rng,
+    );
+
+    // Carve one door per connection that has a candidate. For a locked
+    // connection, prefer the door end on the start side so its switch wall is
+    // in the room the player approaches from.
+    let connection_count = layout.edges.len();
+    for connection in 0..connection_count {
+        let Some(candidates) = candidate_lists.get(&connection) else {
+            continue;
+        };
+        let chosen = if locked_connections.contains_key(&connection) {
+            candidates
+                .iter()
+                .find(|candidate| start_component[candidate.room])
+                .unwrap_or(&candidates[0])
+                .clone()
+        } else {
+            candidates[0].clone()
+        };
+        let lock = locked_connections
+            .get(&connection)
+            .map(|&(color, tag)| (color, tag));
+        carve_door(layout, &chosen, lock, &start_component)?;
+    }
+
+    Ok(FeaturePlan {
+        room_types,
+        key_rooms,
+        secret_rooms,
+    })
+}
+
+fn catalog_key_colors(
+    keys_enabled: bool,
+    catalog: Option<&Catalog>,
+) -> Result<Vec<KeyColor>, GenerateError> {
+    if !keys_enabled {
+        return Ok(Vec::new());
+    }
+    let Some(catalog) = catalog else {
+        return Err(GenerateError::KeysRequireCatalog);
+    };
+    let mut colors: std::collections::BTreeMap<u8, KeyColor> = std::collections::BTreeMap::new();
+    for pickup in &catalog.pickups {
+        if pickup.kind != PickupKind::Key {
+            continue;
+        }
+        if let Some(color) = pickup.key_color {
+            colors.entry(color.palette()).or_insert(color);
+        }
+    }
+    if colors.is_empty() {
+        return Err(GenerateError::NoKeyPickups);
+    }
+    Ok(colors.into_values().collect())
+}
+
+/// Full-side, >= 2 tile-long room-facing corridor ends that can donate a
+/// 1-tile door sector.
+fn collect_door_candidates(
+    layout: &Layout,
+) -> std::collections::BTreeMap<usize, Vec<DoorCandidate>> {
+    let mut portal_room = std::collections::BTreeMap::new();
+    for (room_index, room) in layout.rooms.iter().enumerate() {
+        for side in Side::all() {
+            for opening in &room.doors[side.index()] {
+                portal_room.insert(opening.portal_id, room_index);
+            }
+        }
+    }
+    let mut by_connection: std::collections::BTreeMap<usize, Vec<DoorCandidate>> =
+        std::collections::BTreeMap::new();
+    for (corridor_index, corridor) in layout.corridors.iter().enumerate() {
+        for side in Side::all() {
+            let (low, high) = wall_bounds(corridor.rect, side);
+            let perpendicular = match side {
+                Side::North | Side::South => corridor.rect.h,
+                Side::East | Side::West => corridor.rect.w,
+            };
+            if perpendicular < 2 {
+                continue;
+            }
+            for opening in &corridor.openings[side.index()] {
+                if opening.start != low || opening.end != high {
+                    continue;
+                }
+                let Some(&room) = portal_room.get(&opening.portal_id) else {
+                    continue;
+                };
+                by_connection
+                    .entry(corridor.connection)
+                    .or_default()
+                    .push(DoorCandidate {
+                        corridor_index,
+                        side,
+                        room,
+                        portal_id: opening.portal_id,
+                    });
+            }
+        }
+    }
+    by_connection
+}
+
+fn carve_door(
+    layout: &mut Layout,
+    candidate: &DoorCandidate,
+    lock: Option<(KeyColor, i16)>,
+    start_component: &[bool],
+) -> Result<(), GenerateError> {
+    let side = candidate.side;
+    let corridor_index = candidate.corridor_index;
+    let room_count = layout.rooms.len();
+
+    let (opening, old_rect, floor_pixels, approach_sector) = {
+        let corridor = layout.corridors.get(corridor_index).ok_or_else(|| {
+            GenerateError::Internal("door candidate corridor index is out of range".to_string())
+        })?;
+        let side_openings = &corridor.openings[side.index()];
+        let opening = side_openings
+            .iter()
+            .find(|opening| opening.portal_id == candidate.portal_id)
+            .copied()
+            .ok_or_else(|| {
+                GenerateError::Internal("door candidate portal vanished before carving".to_string())
+            })?;
+        let floor_pixels = layout
+            .rooms
+            .get(candidate.room)
+            .map_or(DEFAULT_HALF_HEIGHT_PIXELS, |room| room.floor_pixels);
+        let approach_sector = if start_component
+            .get(candidate.room)
+            .copied()
+            .unwrap_or(false)
+        {
+            room_sector(layout.start, room_count, candidate.room)
+        } else {
+            i16::try_from(room_count + corridor_index).map_err(|_| {
+                GenerateError::Internal("too many sectors for an i16 index".to_string())
+            })?
+        };
+        (opening, corridor.rect, floor_pixels, approach_sector)
+    };
+
+    let (slice, new_rect) = match side {
+        Side::West => (
+            TileRect {
+                x: old_rect.x,
+                y: old_rect.y,
+                w: 1,
+                h: old_rect.h,
+            },
+            TileRect {
+                x: old_rect.x + 1,
+                y: old_rect.y,
+                w: old_rect.w - 1,
+                h: old_rect.h,
+            },
+        ),
+        Side::East => (
+            TileRect {
+                x: old_rect.right() - 1,
+                y: old_rect.y,
+                w: 1,
+                h: old_rect.h,
+            },
+            TileRect {
+                x: old_rect.x,
+                y: old_rect.y,
+                w: old_rect.w - 1,
+                h: old_rect.h,
+            },
+        ),
+        Side::North => (
+            TileRect {
+                x: old_rect.x,
+                y: old_rect.y,
+                w: old_rect.w,
+                h: 1,
+            },
+            TileRect {
+                x: old_rect.x,
+                y: old_rect.y + 1,
+                w: old_rect.w,
+                h: old_rect.h - 1,
+            },
+        ),
+        Side::South => (
+            TileRect {
+                x: old_rect.x,
+                y: old_rect.bottom() - 1,
+                w: old_rect.w,
+                h: 1,
+            },
+            TileRect {
+                x: old_rect.x,
+                y: old_rect.y,
+                w: old_rect.w,
+                h: old_rect.h - 1,
+            },
+        ),
+    };
+    if new_rect.w < 1 || new_rect.h < 1 {
+        return Err(GenerateError::Internal(
+            "carving a door left no corridor behind".to_string(),
+        ));
+    }
+    let new_portal = layout.alloc_portal();
+    {
+        let corridor = &mut layout.corridors[corridor_index];
+        corridor.rect = new_rect;
+        if let Some(entry) = corridor.openings[side.index()]
+            .iter_mut()
+            .find(|opening| opening.portal_id == candidate.portal_id)
+        {
+            entry.portal_id = new_portal;
+        } else {
+            return Err(GenerateError::Internal(
+                "corridor opening disappeared while carving a door".to_string(),
+            ));
+        }
+    }
+    let far_side = side.opposite();
+    let mut openings = no_openings();
+    openings[side.index()].push(Opening {
+        start: opening.start,
+        end: opening.end,
+        portal_id: opening.portal_id,
+    });
+    openings[far_side.index()].push(Opening {
+        start: opening.start,
+        end: opening.end,
+        portal_id: new_portal,
+    });
+    let lock = lock.map(|(color, tag)| DoorLockInfo {
+        color,
+        tag,
+        approach_sector,
+    });
+    layout.doors.push(Door {
+        rect: slice,
+        openings,
+        floor_pixels,
+        lock,
+    });
+    Ok(())
+}
+
+fn graph_reachable(
+    room_count: usize,
+    edges: &[(usize, usize)],
+    start: usize,
+    excluded_connection: Option<usize>,
+) -> Vec<bool> {
+    let mut excluded_set = std::collections::BTreeSet::new();
+    if let Some(connection) = excluded_connection {
+        excluded_set.insert(connection);
+    }
+    graph_reachable_excluding(room_count, edges, start, &excluded_set)
+}
+
+fn graph_reachable_excluding(
+    room_count: usize,
+    edges: &[(usize, usize)],
+    start: usize,
+    excluded_connections: &std::collections::BTreeSet<usize>,
+) -> Vec<bool> {
+    let mut adj = vec![Vec::new(); room_count];
+    for (connection, &(a, b)) in edges.iter().enumerate() {
+        if excluded_connections.contains(&connection) {
+            continue;
+        }
+        if a < room_count && b < room_count && a != b {
+            adj[a].push(b);
+            adj[b].push(a);
+        }
+    }
+    for neighbors in &mut adj {
+        neighbors.sort_unstable();
+        neighbors.dedup();
+    }
+    let mut seen = vec![false; room_count];
+    if start >= room_count {
+        return seen;
+    }
+    seen[start] = true;
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back(start);
+    while let Some(node) = queue.pop_front() {
+        for &next in &adj[node] {
+            if !seen[next] {
+                seen[next] = true;
+                queue.push_back(next);
+            }
+        }
+    }
+    seen
+}
+
+fn room_graph_distances(room_count: usize, edges: &[(usize, usize)], start: usize) -> Vec<u32> {
+    let mut adj = vec![Vec::new(); room_count];
+    for &(a, b) in edges {
+        if a < room_count && b < room_count && a != b {
+            adj[a].push(b);
+            adj[b].push(a);
+        }
+    }
+    for neighbors in &mut adj {
+        neighbors.sort_unstable();
+        neighbors.dedup();
+    }
+    let mut dist = vec![u32::MAX; room_count];
+    if start >= room_count {
+        return dist;
+    }
+    dist[start] = 0;
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back(start);
+    while let Some(node) = queue.pop_front() {
+        let next_dist = dist[node].saturating_add(1);
+        for &next in &adj[node] {
+            if dist[next] == u32::MAX {
+                dist[next] = next_dist;
+                queue.push_back(next);
+            }
+        }
+    }
+    dist
 }
 
 /// Smallest square whose leaf capacity is at least `rooms`.
@@ -827,10 +1326,12 @@ fn add_straight(layout: &mut Layout, low: usize, high: usize, split_vertical: bo
         door,
         id_high,
     );
+    let connection = layout.edges.len();
     layout.corridors.push(Corridor {
         rect,
         openings,
         edge: (low.min(high), low.max(high)),
+        connection,
         floor_pixels: DEFAULT_HALF_HEIGHT_PIXELS,
         clearance_pixels: DEFAULT_ROOM_HEIGHT_PIXELS,
     });
@@ -1018,10 +1519,12 @@ fn commit_jog(
             door_low,
             id_spine_low,
         );
+        let connection = layout.edges.len();
         layout.corridors.push(Corridor {
             rect,
             openings,
             edge: (low.min(high), low.max(high)),
+            connection,
             floor_pixels: DEFAULT_HALF_HEIGHT_PIXELS,
             clearance_pixels: DEFAULT_ROOM_HEIGHT_PIXELS,
         });
@@ -1040,10 +1543,12 @@ fn commit_jog(
         door_high,
         id_spine_high,
     );
+    let connection = layout.edges.len();
     layout.corridors.push(Corridor {
         rect: pieces.spine,
         openings: spine_openings,
         edge: (low.min(high), low.max(high)),
+        connection,
         floor_pixels: DEFAULT_HALF_HEIGHT_PIXELS,
         clearance_pixels: DEFAULT_ROOM_HEIGHT_PIXELS,
     });
@@ -1065,6 +1570,7 @@ fn commit_jog(
         rect: pieces.approach_high,
         openings: high_openings,
         edge: (low.min(high), low.max(high)),
+        connection,
         floor_pixels: DEFAULT_HALF_HEIGHT_PIXELS,
         clearance_pixels: DEFAULT_ROOM_HEIGHT_PIXELS,
     });
@@ -1182,6 +1688,7 @@ fn choose_start(rooms: &[Room]) -> usize {
 
 fn emit_map(
     layout: &Layout,
+    plan: &FeaturePlan,
     catalog: Option<&Catalog>,
     params: &GenerateParams,
     rng: &mut ChaCha8Rng,
@@ -1205,6 +1712,10 @@ fn emit_map(
         let walls = emit_rect(corridor.rect, &corridor.openings)?;
         push_sector(&mut draft, &mut ranges, &walls)?;
     }
+    for door in &layout.doors {
+        let walls = emit_rect(door.rect, &door.openings)?;
+        push_sector(&mut draft, &mut ranges, &walls)?;
+    }
     pair_portals(&mut draft)?;
     close_loops(&mut draft, &ranges)?;
     let walls = draft
@@ -1212,19 +1723,33 @@ fn emit_map(
         .map(|wall| wall_from_draft(&draft, wall))
         .collect::<Result<Vec<_>, _>>()?;
 
-    // Gather each sector's height in emission order: start room, the other
-    // rooms in index order, then corridors.
+    // Gather each sector's height and lotag in emission order: start room,
+    // the other rooms, corridors, then door sectors (closed, ceiling=floor).
     let mut sector_floors = Vec::with_capacity(ranges.len());
+    let mut sector_lotags = Vec::with_capacity(ranges.len());
     for &room_index in &order {
         let room = &layout.rooms[room_index];
         sector_floors.push((room.floor_pixels, room.clearance_pixels));
+        sector_lotags.push(if plan.secret_rooms.contains(&room_index) {
+            ST_SECRET_ROOM
+        } else {
+            0
+        });
     }
     for corridor in &layout.corridors {
         sector_floors.push((corridor.floor_pixels, corridor.clearance_pixels));
+        sector_lotags.push(0);
+    }
+    let door_sector_start = layout.rooms.len() + layout.corridors.len();
+    for door in &layout.doors {
+        // Closed ST_20 door: ceilingz == floorz; it opens to the neighboring
+        // ceiling when used (sector.cpp `ST_20_CEILING_DOOR`).
+        sector_floors.push((door.floor_pixels, 0));
+        sector_lotags.push(ST_CEILING_DOOR);
     }
     if sector_floors.len() != ranges.len() {
         return Err(GenerateError::Internal(
-            "sector range order does not match room/corridor order".to_string(),
+            "sector range order does not match room/corridor/door order".to_string(),
         ));
     }
 
@@ -1256,10 +1781,13 @@ fn emit_map(
     let mut sectors: Vec<Sector> = ranges
         .iter()
         .zip(sector_floors.iter())
-        .map(|(range, &(floor_pixels, clearance_pixels))| {
+        .zip(sector_lotags.iter())
+        .map(|((range, &(floor_pixels, clearance_pixels)), &lotag)| {
             let floor_z = ScaledZ::from_pixels(floor_pixels);
             let ceiling_z = ScaledZ::from_pixels(floor_pixels - clearance_pixels);
-            editor_sector(range, ceiling_z, floor_z)
+            let mut sector = editor_sector(range, ceiling_z, floor_z);
+            sector.lotag = lotag;
+            sector
         })
         .collect();
     let mut walls = walls;
@@ -1273,33 +1801,46 @@ fn emit_map(
         Some(catalog) => catalog.effective_theme().unwrap_or(&fixture),
         None => &fixture,
     };
-    apply_theme(style, &mut walls, &mut sectors, &ranges, rng)?;
+    apply_theme(
+        style,
+        &mut walls,
+        &mut sectors,
+        &ranges,
+        door_sector_start,
+        rng,
+    )?;
+
+    // Wire locked doors: one invisible ACTIVATORLOCKED sprite inside each
+    // locked door sector, plus an ACCESSSWITCH wall on the approach side.
+    let door_sprites =
+        place_door_wiring(layout, &mut walls, &ranges, door_sector_start, &exit_sprite)?;
 
     // Population draws only when a catalog was supplied. Heights are stored
     // per area so each sprite sits on its own sector's floor.
     let populated = match catalog {
         Some(catalog) => {
             let areas = build_areas(layout)?;
-            populate::populate(
+            populate::populate_planned(
                 catalog,
                 params,
                 &areas,
-                layout.rooms.len(),
+                &plan.room_types,
+                &plan.key_rooms,
                 layout.start,
-                exit_room,
                 &layout.edges,
                 (start_x, start_y),
                 (exit_sprite.x, exit_sprite.y),
                 rng,
-            )
+            )?
         }
         None => Vec::new(),
     };
 
-    let mut sprites = Vec::with_capacity(1 + populated.len());
+    let mut sprites = Vec::with_capacity(1 + door_sprites.len() + populated.len());
     // Keep the exit first: milestone 4 tests and the validator treat sprite 0
     // as the level exit in generated maps.
     sprites.push(exit_sprite);
+    sprites.extend(door_sprites);
     sprites.extend(populated);
 
     Ok(Map {
@@ -1358,6 +1899,7 @@ fn apply_theme(
     walls: &mut [Wall],
     sectors: &mut [Sector],
     ranges: &[SectorRange],
+    door_sector_start: usize,
     rng: &mut ChaCha8Rng,
 ) -> Result<(), GenerateError> {
     if theme.wall_tiles.is_empty() || theme.floor_tiles.is_empty() || theme.ceiling_tiles.is_empty()
@@ -1395,19 +1937,137 @@ fn apply_theme(
         })?;
         let start = range.wallptr as usize;
         let end = start + range.wallnum as usize;
+        let in_door_sector = index >= door_sector_start;
+        // Door faces are the portal walls touching a door sector. When the
+        // door is closed (`ceilingz == floorz`) Build draws the front wall's
+        // `picnum` above the neighbor ceiling (`engine.cpp` around line 4710),
+        // so both sides of each door portal carry the theme's door tile.
         for wall in &mut walls[start..end] {
-            wall.picnum = wall_tile;
+            let door_portal = if in_door_sector {
+                wall.nextsector >= 0
+            } else {
+                wall.nextsector >= door_sector_start as i16
+            };
+            wall.picnum = if door_portal { door_tile } else { wall_tile };
             wall.shade = shade;
             wall.pal = 0;
             // Keep the masked-wall texture unused (cstat bit 4 is clear).
             wall.overpicnum = PicNum::new(0);
         }
     }
-    // Door sectors are added before this runs in the final layout; when they
-    // exist, portal walls touching a door get the theme's door_tile. Keeping
-    // `door_tile` computed here avoids an unused warning until then.
-    let _ = door_tile;
     Ok(())
+}
+
+/// Add the locked-door companion wiring:
+/// - `ACTIVATORLOCKED` (picnum 4, lotag = tag) inside each locked door sector;
+///   `A_Spawn` ORs 16384 into that sector's lotag at level start.
+/// - an `ACCESSSWITCH` (picnum 130) solid wall in the start-side approach
+///   sector, with `pal` matching the key color and `lotag` = tag. Using it
+///   with the matching card toggles the activator's lock bit.
+fn place_door_wiring(
+    layout: &Layout,
+    walls: &mut [Wall],
+    ranges: &[SectorRange],
+    door_sector_start: usize,
+    exit_sprite: &Sprite,
+) -> Result<Vec<Sprite>, GenerateError> {
+    let mut sprites = Vec::new();
+    for (door_index, door) in layout.doors.iter().enumerate() {
+        let Some(lock) = &door.lock else {
+            continue;
+        };
+        let door_sector = door_sector_start + door_index;
+        let door_sector_i16 = i16::try_from(door_sector).map_err(|_| {
+            GenerateError::Internal("too many sectors for an i16 index".to_string())
+        })?;
+        let center_x = rect_center_axis(door.rect.x, door.rect.w)?;
+        let center_y = rect_center_axis(door.rect.y, door.rect.h)?;
+        let floor_z = ScaledZ::from_pixels(door.floor_pixels);
+        // Invisible at spawn (`A_Spawn` sets cstat = 32768, statnum =
+        // STAT_ACTIVATOR). Store editor defaults in the map file; the game
+        // applies cstat/statnum on load.
+        sprites.push(Sprite {
+            x: BuildXy::new(center_x),
+            y: BuildXy::new(center_y),
+            z: floor_z,
+            cstat: 0,
+            picnum: ACTIVATORLOCKED,
+            shade: 0,
+            pal: 0,
+            clipdist: 32,
+            blend: 0,
+            xrepeat: 64,
+            yrepeat: 64,
+            xoffset: 0,
+            yoffset: 0,
+            sectnum: door_sector_i16,
+            statnum: 0,
+            ang: 1536,
+            owner: -1,
+            xvel: 0,
+            yvel: 0,
+            zvel: 0,
+            lotag: lock.tag,
+            hitag: 0,
+            extra: EXTRA_NONE,
+        });
+
+        // Choose the solid wall of the approach sector whose midpoint is
+        // closest to the door, skipping a wall near the exit button so the
+        // two use actions do not overlap.
+        let approach = lock.approach_sector as usize;
+        let range = ranges.get(approach).ok_or_else(|| {
+            GenerateError::Internal("locked door approach sector is out of range".to_string())
+        })?;
+        let start = range.wallptr as usize;
+        let end = start + range.wallnum as usize;
+        let exit_x = i64::from(exit_sprite.x.get());
+        let exit_y = i64::from(exit_sprite.y.get());
+        let mut best: Option<(i64, usize)> = None;
+        for index in start..end {
+            let wall = &walls[index];
+            if wall.nextsector >= 0 {
+                continue;
+            }
+            let next = wall.point2 as usize;
+            if next >= walls.len() {
+                continue;
+            }
+            let x1 = i64::from(wall.x.get());
+            let y1 = i64::from(wall.y.get());
+            let x2 = i64::from(walls[next].x.get());
+            let y2 = i64::from(walls[next].y.get());
+            let mid_x = x1 + (x2 - x1) / 2;
+            let mid_y = y1 + (y2 - y1) / 2;
+            if (mid_x - exit_x).pow(2) + (mid_y - exit_y).pow(2) < 512 * 512 {
+                continue;
+            }
+            let dx = mid_x - i64::from(center_x);
+            let dy = mid_y - i64::from(center_y);
+            let dist2 = dx * dx + dy * dy;
+            if best.is_none_or(|(current, _)| dist2 < current) {
+                best = Some((dist2, index));
+            }
+        }
+        let Some((_, wall_index)) = best else {
+            return Err(GenerateError::Internal(format!(
+                "no solid wall for locked door switch in sector {approach}"
+            )));
+        };
+        let switch = &mut walls[wall_index];
+        switch.picnum = ACCESSSWITCH;
+        switch.pal = lock.color.palette();
+        switch.lotag = lock.tag;
+        switch.hitag = 0;
+        switch.overpicnum = PicNum::new(0);
+    }
+    Ok(sprites)
+}
+
+fn rect_center_axis(origin_tiles: i32, size_tiles: i32) -> Result<i32, GenerateError> {
+    let value = (i64::from(origin_tiles) * 2 + i64::from(size_tiles)) * (TILE_XY as i64 / 2);
+    i32::try_from(value)
+        .map_err(|_| GenerateError::Internal("door center overflowed i32".to_string()))
 }
 
 /// Maximum value drawn for sector visibility. 0 = engine global visibility;
@@ -1444,7 +2104,7 @@ fn choose_surface(rng: &mut ChaCha8Rng, tiles: &[SurfaceTile]) -> Result<PicNum,
 /// population module sees: Build-unit bounds and portal segments.
 fn build_areas(layout: &Layout) -> Result<Vec<Area>, GenerateError> {
     let room_count = layout.rooms.len();
-    let mut areas = Vec::with_capacity(room_count + layout.corridors.len());
+    let mut areas = Vec::with_capacity(room_count + layout.corridors.len() + layout.doors.len());
     for (room_index, room) in layout.rooms.iter().enumerate() {
         let sector = room_sector(layout.start, room_count, room_index);
         let rect = BuildRect::from_tiles(room.rect.x, room.rect.y, room.rect.w, room.rect.h);
@@ -1478,6 +2138,26 @@ fn build_areas(layout: &Layout) -> Result<Vec<Area>, GenerateError> {
             floor_z: ScaledZ::from_pixels(corridor.floor_pixels),
             ceiling_z: ScaledZ::from_pixels(corridor.floor_pixels - corridor.clearance_pixels),
             door: false,
+        });
+    }
+    // Door sectors are included in the graph (so corridors can reach rooms
+    // through them for distance calculations) but receive no catalog sprites.
+    for (door_index, door) in layout.doors.iter().enumerate() {
+        let sector =
+            i16::try_from(room_count + layout.corridors.len() + door_index).map_err(|_| {
+                GenerateError::Internal("too many sectors for an i16 index".to_string())
+            })?;
+        let rect = BuildRect::from_tiles(door.rect.x, door.rect.y, door.rect.w, door.rect.h);
+        let portals = opening_portals(door.rect, &door.openings)?;
+        let floor_z = ScaledZ::from_pixels(door.floor_pixels);
+        areas.push(Area {
+            sector,
+            rect,
+            portals,
+            room: None,
+            floor_z,
+            ceiling_z: floor_z,
+            door: true,
         });
     }
     Ok(areas)
@@ -1951,6 +2631,15 @@ impl Side {
     fn all() -> [Side; 4] {
         [Side::North, Side::East, Side::South, Side::West]
     }
+
+    fn opposite(self) -> Self {
+        match self {
+            Side::North => Side::South,
+            Side::East => Side::West,
+            Side::South => Side::North,
+            Side::West => Side::East,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1980,13 +2669,52 @@ struct Corridor {
     /// The room pair this corridor connects. Used for height blending and
     /// door/key planning.
     edge: (usize, usize),
+    /// Index into `Layout::edges` for the connection this corridor belongs
+    /// to. A jog has several corridor pieces sharing one connection.
+    connection: usize,
     floor_pixels: i32,
     clearance_pixels: i32,
+}
+
+/// One door sector carved from a corridor end at a room connection.
+struct Door {
+    rect: TileRect,
+    openings: [Vec<Opening>; 4],
+    floor_pixels: i32,
+    lock: Option<DoorLockInfo>,
+}
+
+/// A locked door's runtime wiring.
+///
+/// The door sector stores lotag 20; an `ACTIVATORLOCKED` sprite inside it
+/// (lotag = `tag`) makes `A_Spawn` OR the 16384 lock bit into the sector at
+/// load. An `ACCESSSWITCH` wall in `approach_sector` with the same `lotag`
+/// and `pal = color.palette()` unlocks it when the matching key is held.
+struct DoorLockInfo {
+    color: KeyColor,
+    tag: i16,
+    approach_sector: i16,
+}
+
+#[derive(Clone)]
+struct DoorCandidate {
+    corridor_index: usize,
+    side: Side,
+    room: usize,
+    portal_id: u32,
+}
+
+/// Features planned after the room graph exists and before map emission.
+struct FeaturePlan {
+    room_types: Vec<RoomType>,
+    key_rooms: Vec<(usize, KeyColor)>,
+    secret_rooms: Vec<usize>,
 }
 
 struct Layout {
     rooms: Vec<Room>,
     corridors: Vec<Corridor>,
+    doors: Vec<Door>,
     /// Undirected room pairs, smaller index first. A parallel corridor is a
     /// second copy of the same pair: that still counts as one extra loop.
     edges: Vec<(usize, usize)>,
@@ -2213,13 +2941,18 @@ mod tests {
         let mut floor_values = std::collections::BTreeSet::new();
         let mut clearance_values = std::collections::BTreeSet::new();
         for sector in &map.sectors {
+            let is_door = (sector.lotag & 0xff) == ST_CEILING_DOOR;
             let clearance = sector.floor_z.get() - sector.ceiling_z.get();
-            assert!(
-                clearance >= 80 << 8,
-                "clearance {clearance} is below the 80 << 8 minimum"
-            );
+            if is_door {
+                assert_eq!(clearance, 0, "a closed ST_20 door has ceilingz == floorz");
+            } else {
+                assert!(
+                    clearance >= 80 << 8,
+                    "clearance {clearance} is below the 80 << 8 minimum"
+                );
+                clearance_values.insert(clearance);
+            }
             floor_values.insert(sector.floor_z.get());
-            clearance_values.insert(clearance);
         }
         assert!(
             floor_values.len() > 1,
@@ -2250,6 +2983,39 @@ mod tests {
     }
 
     #[test]
+    fn generated_maps_have_closed_st20_door_sectors_with_two_portals() {
+        let map = generate(&params(1, 10, 0, 6, 10)).expect("seed 1");
+        let doors: Vec<usize> = map
+            .sectors
+            .iter()
+            .enumerate()
+            .filter(|(_, sector)| (sector.lotag & 0xff) == ST_CEILING_DOOR)
+            .map(|(index, _)| index)
+            .collect();
+        assert!(!doors.is_empty(), "connections should place door sectors");
+        for &index in &doors {
+            let sector = &map.sectors[index];
+            assert_eq!(sector.lotag, ST_CEILING_DOOR);
+            assert_eq!(sector.ceiling_z, sector.floor_z);
+            let start = sector.wallptr as usize;
+            let end = start + sector.wallnum as usize;
+            let portal_walls = map.walls[start..end]
+                .iter()
+                .filter(|wall| wall.nextsector >= 0)
+                .count();
+            assert_eq!(portal_walls, 2, "a door sector connects two neighbors");
+            for wall_index in start..end {
+                let wall = &map.walls[wall_index];
+                if wall.nextsector >= 0 {
+                    let partner = &map.walls[wall.nextwall as usize];
+                    assert_eq!(partner.nextwall as usize, wall_index);
+                    assert_eq!(partner.nextsector as usize, index);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn generated_maps_keep_milestone_2_portal_rules() {
         let map = generate(&params(1, 8, 1, 6, 10)).expect("seed 1");
         assert_eq!(
@@ -2271,14 +3037,20 @@ mod tests {
         assert!(point_in_polygon(map.start.x, map.start.y, &points));
 
         for sector in &map.sectors {
+            let is_door = (sector.lotag & 0xff) == ST_CEILING_DOOR;
             let clearance = sector.floor_z.get() - sector.ceiling_z.get();
-            assert!(
-                clearance >= 80 << 8,
-                "walkable clearance must stay >= 80 px, got {clearance}"
-            );
+            if is_door {
+                assert_eq!(sector.lotag, ST_CEILING_DOOR);
+                assert_eq!(clearance, 0);
+            } else {
+                assert!(
+                    clearance >= 80 << 8,
+                    "walkable clearance must stay >= 80 px, got {clearance}"
+                );
+                assert_eq!(sector.lotag, 0);
+            }
             assert_eq!(sector.ceiling_picnum, BRICK);
             assert_eq!(sector.floor_picnum, BRICK);
-            assert_eq!(sector.lotag, 0);
             assert_eq!(sector.hitag, 0);
             let loop_points = (sector.wallptr as usize
                 ..sector.wallptr as usize + sector.wallnum as usize)

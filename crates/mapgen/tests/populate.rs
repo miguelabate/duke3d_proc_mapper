@@ -142,11 +142,112 @@ fn theme_application_is_deterministic_and_applies_tiles_shade_and_visibility() {
         assert!(sector.visibility <= 16);
         shades.insert(sector.floor_shade);
     }
-    for wall in &first.walls {
-        assert!(allowed_walls.contains(&wall.picnum.get()));
+    let door_sectors: Vec<usize> = first
+        .sectors
+        .iter()
+        .enumerate()
+        .filter(|(_, sector)| (sector.lotag & 0xff) == 20)
+        .map(|(index, _)| index)
+        .collect();
+    assert!(!door_sectors.is_empty(), "generated maps have doors");
+    let mut door_face_walls = 0usize;
+    for (sector_index, sector) in first.sectors.iter().enumerate() {
+        let start = sector.wallptr as usize;
+        let end = start + sector.wallnum as usize;
+        for wall in &first.walls[start..end] {
+            let touches_door = door_sectors.contains(&sector_index) && wall.nextsector >= 0
+                || (wall.nextsector >= 0 && door_sectors.contains(&(wall.nextsector as usize)));
+            if touches_door {
+                assert_eq!(
+                    wall.picnum.get(),
+                    632,
+                    "door faces must use the theme door_tile"
+                );
+                door_face_walls += 1;
+            } else {
+                assert!(
+                    allowed_walls.contains(&wall.picnum.get()),
+                    "non-door wall used unexpected picnum {}",
+                    wall.picnum.get()
+                );
+            }
+        }
     }
+    assert!(
+        door_face_walls >= 4,
+        "both sides of each door use door_tile"
+    );
     assert!(shades.len() > 1, "shade_range should vary per sector");
     assert_eq!(catalog.effective_theme().unwrap().name, "fixture");
+}
+
+#[test]
+fn keys_locks_secrets_and_theme_validate_across_seeds_and_difficulties() {
+    let catalog = shipped_catalog();
+    for seed in 0..8u64 {
+        for difficulty in 1..=5u8 {
+            let params = GenerateParams::try_new_with_population(
+                seed, 8, 0, 6, 10, difficulty, None, None, None,
+            )
+            .unwrap()
+            .with_features(true, 1);
+            let map = generate_with_catalog(&params, &catalog)
+                .unwrap_or_else(|err| panic!("seed {seed} difficulty {difficulty}: {err}"));
+            validate(&map).unwrap_or_else(|err| {
+                panic!("seed {seed} difficulty {difficulty} failed validation: {err}")
+            });
+            assert!(
+                map.sprites
+                    .iter()
+                    .any(|sprite| sprite.picnum.get() == 60 && sprite.pal == 0),
+                "blue ACCESSCARD key is placed"
+            );
+            assert!(
+                map.sprites.iter().any(|sprite| sprite.picnum.get() == 4),
+                "locked door has an ACTIVATORLOCKED companion"
+            );
+            assert!(
+                map.walls
+                    .iter()
+                    .any(|wall| wall.picnum.get() == 130 && wall.pal == 0),
+                "locked door has an ACCESSSWITCH wall (130) with blue pal"
+            );
+            assert_eq!(
+                map.sectors
+                    .iter()
+                    .filter(|sector| sector.lotag == 32767)
+                    .count(),
+                1,
+                "one secret room sector lotag 32767"
+            );
+            assert!(
+                map.sectors.iter().any(|sector| (sector.lotag & 0xff) == 20),
+                "door sectors exist"
+            );
+            let again = generate_with_catalog(&params, &catalog).expect("repeat");
+            assert_eq!(
+                map.write_bytes().unwrap(),
+                again.write_bytes().unwrap(),
+                "same seed/params/catalog must be byte-identical"
+            );
+        }
+    }
+}
+
+#[test]
+fn too_many_secret_rooms_is_a_clean_error() {
+    let catalog = shipped_catalog();
+    let params = GenerateParams::try_new_with_population(1, 4, 0, 6, 10, 3, None, None, None)
+        .unwrap()
+        .with_features(false, 3);
+    let err = generate_with_catalog(&params, &catalog).expect_err("only two interiors");
+    assert!(matches!(
+        err,
+        mapgen::GenerateError::TooManySecrets {
+            requested: 3,
+            available: 2
+        }
+    ));
 }
 
 #[test]

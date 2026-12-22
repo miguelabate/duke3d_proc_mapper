@@ -34,13 +34,13 @@ use rand::Rng;
 use rand_chacha::ChaCha8Rng;
 
 use crate::catalog::{
-    default_room_budgets, Catalog, Decor, Enemy, Pickup, PickupKind, Placement, RoomBudget,
-    RoomType,
+    default_room_budgets, Catalog, Decor, Enemy, KeyColor, Pickup, PickupKind, Placement,
+    RoomBudget, RoomType,
 };
 use crate::mapfile::{
     Sprite, CSTAT_SPRITE_BLOCK, CSTAT_SPRITE_BLOCK_HITSCAN, EXTRA_NONE, MAX_SPRITES,
 };
-use crate::params::GenerateParams;
+use crate::params::{GenerateError, GenerateParams};
 use crate::units::{BuildXy, ScaledZ, TILE_XY};
 
 /// Minimum distance between any two sprite centers, in Build x/y units.
@@ -155,10 +155,25 @@ pub(crate) struct Area {
 /// milestone 8 (`docs/decisions.md`). If a map has at least one interior room
 /// and the draw gave no `monster_den`, the first interior room becomes one so
 /// the enemy table always has a natural home.
+#[cfg(test)]
 pub(crate) fn assign_room_types(
     room_count: usize,
     start: usize,
     exit: usize,
+    rng: &mut ChaCha8Rng,
+) -> Vec<RoomType> {
+    assign_room_types_planned(room_count, start, exit, &[], &[], rng)
+}
+
+/// Assign room types while honoring key rooms and secret rooms planned by the
+/// layout. Forced rooms keep their type; the remaining interior rooms draw
+/// from the weighted table in index order, exactly as before milestone 8.
+pub(crate) fn assign_room_types_planned(
+    room_count: usize,
+    start: usize,
+    exit: usize,
+    key_rooms: &[usize],
+    secret_rooms: &[usize],
     rng: &mut ChaCha8Rng,
 ) -> Vec<RoomType> {
     let mut types = vec![RoomType::Empty; room_count];
@@ -171,6 +186,16 @@ pub(crate) fn assign_room_types(
     if room_count > 1 && exit < room_count && exit != start {
         types[exit] = RoomType::Exit;
     }
+    for &room in key_rooms {
+        if room < room_count && types[room] == RoomType::Empty {
+            types[room] = RoomType::KeyRoom;
+        }
+    }
+    for &room in secret_rooms {
+        if room < room_count && types[room] == RoomType::Empty {
+            types[room] = RoomType::Secret;
+        }
+    }
     let choices = [
         (RoomType::MonsterDen, 4.0),
         (RoomType::Treasure, 3.0),
@@ -178,7 +203,9 @@ pub(crate) fn assign_room_types(
         (RoomType::Empty, 3.0),
     ];
     let interior: Vec<usize> = (0..room_count)
-        .filter(|&index| index != start && (room_count == 1 || index != exit))
+        .filter(|&index| {
+            index != start && (room_count == 1 || index != exit) && types[index] == RoomType::Empty
+        })
         .collect();
     for &index in &interior {
         types[index] = choose_room_type(rng, &choices);
@@ -357,6 +384,7 @@ struct Placed {
 /// Sprites are returned in placement order; the caller keeps the exit sprite
 /// first so existing tests and goldens see the same sprite-0 exit. All draws
 /// come from `rng`, which continues the seeded layout stream.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn populate(
     catalog: &Catalog,
@@ -371,6 +399,41 @@ pub(crate) fn populate(
     rng: &mut ChaCha8Rng,
 ) -> Vec<Sprite> {
     let room_types = assign_room_types(room_count, start_room, exit_room, rng);
+    populate_planned(
+        catalog,
+        params,
+        areas,
+        &room_types,
+        &[],
+        start_room,
+        edges,
+        start_point,
+        exit_point,
+        rng,
+    )
+    .expect("default catalog population cannot fail")
+}
+
+/// Populate a map with pre-planned room types and key rooms.
+///
+/// Keys are placed first so they are never crowded out by other sprites.
+/// `key_rooms` pairs a room index with the key color from the catalog; the
+/// matching `kind = "key"` pickup is placed there with the key palette. Door
+/// sectors (`Area::door`) receive no sprites.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn populate_planned(
+    catalog: &Catalog,
+    params: &GenerateParams,
+    areas: &[Area],
+    room_types: &[RoomType],
+    key_rooms: &[(usize, KeyColor)],
+    start_room: usize,
+    edges: &[(usize, usize)],
+    start_point: (BuildXy, BuildXy),
+    exit_point: (BuildXy, BuildXy),
+    rng: &mut ChaCha8Rng,
+) -> Result<Vec<Sprite>, GenerateError> {
+    let room_count = room_types.len();
     let distances = room_distances(room_count, edges, start_room);
     let max_distance = distances.iter().copied().max().unwrap_or(0);
     let neighbors = area_neighbors(areas);
@@ -388,6 +451,60 @@ pub(crate) fn populate(
         .unwrap_or_else(|| difficulty_enemy_density(params.difficulty));
     let item_density = params.item_density.unwrap_or(DEFAULT_ITEM_DENSITY);
     let decor_density = params.decor_density.unwrap_or(DEFAULT_DECOR_DENSITY);
+
+    // Keys first: progression-critical pickups get first choice of floor.
+    for &(room, color) in key_rooms {
+        let pickup_index = catalog
+            .pickups
+            .iter()
+            .position(|pickup| pickup.kind == PickupKind::Key && pickup.key_color == Some(color))
+            .ok_or(GenerateError::NoKeyPickups)?;
+        let area = areas
+            .iter()
+            .find(|area| !area.door && area.room == Some(room))
+            .ok_or_else(|| GenerateError::Internal(format!("key room {room} has no area")))?;
+        let spot = find_spot(
+            rng,
+            area,
+            Placement::Scatter,
+            PICKUP_CLEARANCE,
+            &placed,
+            start_point,
+            exit_point,
+        )
+        .or_else(|| {
+            find_spot(
+                rng,
+                area,
+                Placement::Center,
+                PICKUP_CLEARANCE,
+                &placed,
+                start_point,
+                exit_point,
+            )
+        })
+        .or_else(|| {
+            find_spot(
+                rng,
+                area,
+                Placement::Corner,
+                PICKUP_CLEARANCE,
+                &placed,
+                start_point,
+                exit_point,
+            )
+        })
+        .ok_or(GenerateError::KeyPlacement { room })?;
+        let (x, y) = (BuildXy::new(spot.0), BuildXy::new(spot.1));
+        let pickup = &catalog.pickups[pickup_index];
+        sprites.push(pickup_sprite(pickup, x, y, area.floor_z, area.sector));
+        placed.push(Placed {
+            x: i64::from(x.get()),
+            y: i64::from(y.get()),
+            radius: i64::from(PICKUP_CLEARANCE),
+        });
+        pickup_used[pickup_index] = true;
+    }
 
     for (area_index, area) in areas.iter().enumerate() {
         if area.door {
@@ -511,7 +628,7 @@ pub(crate) fn populate(
         }
     }
 
-    sprites
+    Ok(sprites)
 }
 
 fn has_capacity(sprites: &[Sprite]) -> bool {
@@ -810,7 +927,7 @@ fn pickup_sprite(
         cstat: 0,
         picnum: pickup.picnum,
         shade: PICKUP_SHADE,
-        pal: 0,
+        pal: pickup.key_color.map(KeyColor::palette).unwrap_or(0),
         clipdist: EDITOR_SPRITE_CLIPDIST,
         blend: 0,
         xrepeat: PICKUP_REPEAT,

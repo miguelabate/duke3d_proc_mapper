@@ -229,6 +229,79 @@ fn out_of_range_densities_fail_with_readable_errors() {
 }
 
 #[test]
+fn theme_keys_secrets_are_deterministic_and_validated_across_seeds() {
+    for seed in 1..=3u64 {
+        let seed_string = seed.to_string();
+        let first = generate(
+            &catalogs_dir(),
+            &seed_string,
+            "3",
+            &["--theme", "fixture", "--keys", "--secrets", "1"],
+            &format!("m8_seed{seed}_a.map"),
+        );
+        let second = generate(
+            &catalogs_dir(),
+            &seed_string,
+            "3",
+            &["--theme", "fixture", "--keys", "--secrets", "1"],
+            &format!("m8_seed{seed}_b.map"),
+        );
+        assert_eq!(first, second, "seed {seed} must be byte-identical");
+        let map = Map::read_bytes(&first).expect("parse m8 map");
+        mapgen::validate(&map).expect("m8 map validates");
+        assert_eq!(map.sectors.iter().filter(|s| s.lotag == 32767).count(), 1);
+        assert!(map
+            .sectors
+            .iter()
+            .any(|s| (s.lotag & 0xff) == 20 && s.ceiling_z == s.floor_z));
+        assert!(map
+            .sprites
+            .iter()
+            .any(|s| s.picnum.get() == 60 && s.pal == 0));
+        assert!(map.sprites.iter().any(|s| s.picnum.get() == 4));
+        assert!(map
+            .walls
+            .iter()
+            .any(|w| w.picnum.get() == 130 && w.pal == 0 && w.lotag != 0));
+    }
+}
+
+#[test]
+fn keys_without_catalog_is_a_usage_error() {
+    let output = run(&["generate", "--rooms", "4", "--keys", "--out", "x.map"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--catalog"), "{stderr}");
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains("seed:"),
+        "usage error before seed"
+    );
+}
+
+#[test]
+fn too_many_secrets_is_a_clean_error_and_writes_nothing() {
+    let out = tmp("m8_too_many_secrets.map");
+    let _ = std::fs::remove_file(&out);
+    let output = run(&[
+        "generate",
+        "--seed",
+        "1",
+        "--rooms",
+        "3",
+        "--secrets",
+        "5",
+        "--catalog",
+        catalogs_dir().to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("secret"), "{stderr}");
+    assert!(!out.exists());
+}
+
+#[test]
 fn density_flags_without_catalog_are_a_usage_error() {
     for flag in ["--enemies", "--items", "--decor"] {
         let output = run(&["generate", "--rooms", "2", flag, "0.5", "--out", "x.map"]);
