@@ -484,3 +484,94 @@ bits, skill rules, and limits.
 | Illegal sprite fields on load | `engine.cpp` `check_sprite` lines 11071–11101 removes sprites with `statnum >= MAXSTATUS`, `picnum >= MAXTILES`, and repairs/removes an illegal `sectnum` | Validator checks picnum/statnum/sectnum for every sprite. |
 | Runtime spawn cap | `game.cpp` `A_InsertSprite` lines 1362–1368: if `insertsprite` returns `>= MAXSPRITES`, logs "Too many sprites spawned." and `fatal_exit` | Do not exceed `MAX_SPRITES`. |
 | No separate per-level actor count cap found | A search of `vendor-ref/eduke32/source/duke3d/src` and `source/build` for actor limits found `max_actors_killed` only as a status counter (`player.h`, incremented in `game.cpp` lines 2124/2188/3546, displayed in `screens.cpp`), not a spawn cap; `MAXSTATUS` is the status-list count, not a per-map sprite count | Placement uses the `MAX_SPRITES` cap and writes `statnum = 0`. The conservative per-room budgets in `rooms.toml` / defaults are the practical population budget. |
+
+## Milestone 8: heights, decor fit, ART, themes, doors, keys, secrets
+
+Sources consulted 2026-12-21, still under `vendor-ref/eduke32/` (no web
+search). The engine numbers are the source of truth; generator policy choices
+are recorded in `docs/decisions.md`.
+
+### Player height, steps, and ceiling clearance
+
+| What | Source | Conclusion |
+|---|---|---|
+| Standing player height | `source/duke3d/src/player.h` line 43: `PHEIGHT (38<<8)`; `premap.cpp` line 664 `spritezoffset = 38<<8` | Duke is 38 editor pixels tall. A 128-pixel default room leaves ample headroom; the minimum walkable clearance is `80<<8` (SPEC.md 11.8). |
+| Camera / standing offset | `premap.cpp` line 660 `floorzoffset = 40<<8` | Player start z is sector floor minus 40 editor pixels. With the new default floor `+64<<8`, start z is `+24<<8`. |
+| Standing auto-step | `premap.cpp` lines 681-682: `autostep = 20<<8`, `autostep_sbw = 4<<8`; `player.cpp` lines 5062-5065 choose `stepHeight` | Walk-up limit is 20 editor pixels (4 crouched). Generated floor variation stays within a conservative 16-pixel policy cap (actual adjacent steps at most 8 pixels). |
+| What movement passes to clip | `player.cpp` lines 5772-5775: `clipmove(..., clipdist, (4<<8), stepHeight, CLIPMASK0)` | Ceiling tolerance passed to the clipper is 4 editor pixels. |
+| Curb/ceiling clip test | `source/build/include/clip.h` line 20 `CLIPCURBHEIGHT (1<<8)`; `source/build/src/clip.cpp` lines 851-860 | Floor/ceiling steps of 1 stored pixel or less do not clip; our 80+ pixel sector clearances keep the player well inside the opening. |
+| Jump motion | `player.cpp` lines 5572-5574 reduce `vel.z` by `sintable[...] / 12` while `jumping_counter` advances | Not a single stored jump height; not used as a generation limit (recorded here so it is not invented). |
+| Crush/ceiling guard | `player.cpp` lines 4939-4940: `ceilingz + (18<<8)` | 18-pixel minimum crush check; our 80-pixel minimum clearance is far above it. |
+
+### Sprite world height and ceiling fit
+
+| What | Source | Conclusion |
+|---|---|---|
+| Sprite height formula | `source/build/src/engine.cpp` lines 12585-12603 `spriteheightofsptr`; line 12590: `hei = (tilesiz[picnum].y*yrepeat)<<2` | Rendered height in stored z-units is `tile_height * yrepeat * 4`. With the editor default `yrepeat = 64`, one ART pixel contributes 256 stored z-units (one editor pixel). |
+| Vertical centering bit | `engine.cpp` lines 12594-12595: `if (spr->cstat&128) zofs = hei>>1`; draw setup lines 5389-5396 spans `z - hei` to `z` when clear, or `z - hei/2` to `z + hei/2` when set | Floor-anchored decor (`cstat & 128 == 0`, `z = floorz`) has rendered top `z - tile_height * yrepeat * 4`. Centered sprites have top `z - height/2`. The validator checks both forms. |
+| Decor fit rule | SPEC.md section 7 / 11.8 | Require `rendered_height + (4<<8) <= floor_z - ceiling_z`. The 4-pixel margin is generator policy; unfit entries are skipped, never rescaled. |
+| Omitted `tile_height` fallback | SPEC.md section 11.8 | Conservative 64 ART-pixel default; catalog loader warns so tall decor (`TREE1`) is flagged for review. |
+
+### Build ART v1 header (`init-catalog --art`)
+
+| What | Source | Conclusion |
+|---|---|---|
+| Basic v1 layout | `source/build/doc/buildinf.txt` lines 25-68: `artversion`, `numtiles`, `localtilestart`, `localtileend`, `tilesizx[]`, `tilesizy[]`, `picanm[]` | Little-endian `i32` header fields followed by `i16` x sizes, `i16` y sizes, and `u32` picanm entries. |
+| EDuke32 reader | `source/build/src/tiles.cpp` lines 302-345 `artReadHeader`: version `1` at 305/322; optional `"BUIL"` + `"DRAT"` signature at 307-320; `numtiles_dummy` at 329-330; `tilestart`/`tileend` at 332-333; range check against `MAXUSERTILES` at 335-340; count computed from range at 342 | Parser accepts plain v1 and the 8-byte `BUILDRAT` prefix, ignores the stored numtiles, rejects ranges outside `0..MAXUSERTILES`. |
+| Manifest arrays | `tiles.cpp` lines 396-429 `artReadManifest`: x array at 398-400, y array at 401, per-tile `picanm` at 405-424; `tilex * tiley == 0` skipped at 410/415-416 | Parser reads the x and y `i16` arrays plus the required `picanm` bytes, skips zero-width/zero-height slots, and records `tilesiz[picnum].y` as `tile_height`. Pixel data is not needed. |
+| Tile table limits | `source/build/include/build.h` lines 94-95: `MAXTILES 30720`, `MAXUSERTILES (MAXTILES-256)` | `MAX_USER_TILES` is 30464 in `crates/mapgen/src/art.rs`. |
+| Buffer variant | `tiles.cpp` lines 347-368 `artReadHeaderFromBuffer`: no magic, version at offset 0, `tilestart` at 8, `tileend` at 12 | Confirms the 16-byte plain header offsets used by our parser and tests. |
+
+### Doors (`ST_20_CEILING_DOOR`)
+
+| What | Source | Conclusion |
+|---|---|---|
+| Ceiling-door sector lotag | `source/duke3d/src/game.h` line 546: `ST_20_CEILING_DOOR = 20`; `package/sdk/m32help.hlp` line 379: `20 : Ceiling Door` | Generated door sectors use lotag 20. `sector.cpp` line 596 masks off bits 14-15 when dispatching, so the lock bit coexists with 20. |
+| Closed/open convention | `source/duke3d/src/premap.cpp` lines 1332-1341: `s.extra = 256`; for ST_20/ST_22, if `floorz > ceilingz` set lotag bit 15 | A closed ST_20 door has `ceilingz == floorz` (floorz > ceilingz is false). The file stores `ceiling_z == floor_z`; door speed `extra` is reset to 256 at load. |
+| Opening/closing behavior | `source/duke3d/src/sector.cpp` lines 859-891: without bit 15, ceiling animates to `nextsectorneighborz(..., ceilingz, -1, -1)`; with bit 15 it animates back to `floorz` (or SE_9 target); bit 15 toggles | Opening raises the ceiling to the neighboring ceiling (engine.cpp `nextsectorneighborz` lines 12648-12682). Clicking use toggles it. |
+| Use interaction | `sector.cpp` `isanearoperator` lines 199-217 includes ST_20; `P_CheckSectors` lines 3598-3608 operates a near ST sector with use unless locked or an ACTIVATOR/MASTERSWITCH is present | Basic ST_20 doors need no companion sprite; the `ACTIVATOR`/`MASTERSWITCH` check is only a guard when one exists. |
+| Lock bit blocks direct use | `sector.cpp` lines 3431-3432 and 3598: if `sector.lotag & 16384`, use is refused | Locked doors rely on `ACTIVATORLOCKED` (below), not a separate lock lotag field. |
+| Door face texture | `source/build/src/engine.cpp` lines 4710-4715 (`setup_globals_wall1(wal, wal->picnum)` for upper wall) and lines 4823-4828 (lower wall) | When the door sector is closed (`ceilingz == floorz`), the room/corridor portal wall's `picnum` fills the opening. Both sides of each door portal therefore get the theme `door_tile`; solid door side walls keep the theme wall tile. |
+| Portal cstat | Milestone 2 section above (`clip.cpp`; `buildtypes.h`) | Door portal walls keep `cstat` 0; solid side walls use the blocking bits. |
+
+### Keys, keycards, and locked doors
+
+| What | Source | Conclusion |
+|---|---|---|
+| Engine picnums | `source/duke3d/src/names.h` lines 24 `ACTIVATOR 2`, 26 `ACTIVATORLOCKED 4`, 66 `ACCESSCARD 60`, 90 `ACCESSSWITCH 130`, 113 `ACCESSSWITCH2 170` | Verified structural constants in `crates/mapgen/src/fixture.rs`. Catalog pickups still supply the key sprite choice/palette. |
+| Keycard palettes | `source/duke3d/src/gameexec.cpp` lines 1032-1039 `GET_ACCESS`: pal 0 sets `got_access |= 1` (blue), 21 sets bit 2 (red), 23 sets bit 4 (yellow) | Key pickup and matching switch use pal 0 / 21 / 23 (`KeyColor::palette`). |
+| Access switch pal check | `source/duke3d/src/sector.cpp` lines 1215-1217 `ACCESSSWITCH_CASES`; 1283-1302 read switch/wall `lotag` and `pal`; 1315-1332 `key_switchpal[3] = {0,21,23}` checks `got_access` and quotes NEED_*_KEY | A matching `ACCESSSWITCH` wall/sprite with the key palette sets `access_incs` when the key is held; otherwise it refuses and quotes. |
+| Locked door companion | `source/duke3d/src/game.cpp` lines 2835-2841 `A_Spawn`: ACTIVATORLOCKED gets `cstat = 32768`, `STAT_ACTIVATOR`, and ORs `16384` into its sector lotag | Place one invisible `ACTIVATORLOCKED` inside each locked door sector; the map stores lotag 20 and the runtime adds the lock bit. |
+| Unlocking | `source/duke3d/src/sector.cpp` lines 1117-1130 `G_OperateActivators`: for ACTIVATORLOCKED with matching sprite lotag, toggles `sector lotag ^= 16384` and quotes LOCKED/UNLOCKED | The switch's `lotag` links to the activator sprite's `lotag`; after unlock, use on the ST_20 door opens it. Generator tags start at 256 to avoid skill-filter sprite lotags 1-4. |
+| Key pickup identification | `gameexec.cpp` GET_ACCESS reads `sprite.pal`; catalog pickups `kind = "key"` carry `key_color` -> palette | `pickup_sprite` writes the colour palette on key sprites; random pickup rolls skip key entries; keys are placed explicitly in key rooms. |
+
+### Secret rooms
+
+| What | Source | Conclusion |
+|---|---|---|
+| Secret sector lotag | `source/duke3d/src/sector.cpp` lines 3293-3297 `P_CheckSectors`: `case 32767` clears lotag, quotes `QUOTE_FOUND_SECRET`, increments `secret_rooms` | Tag the secret room sector with lotag `32767` (`ST_SECRET_ROOM`). |
+| Secret count at load | `source/duke3d/src/premap.cpp` lines 1357-1360: `if (s.lotag == 32767) p0.max_secret_rooms++` | One tagged sector counts as one secret room. |
+| Editor help/display | `source/duke3d/src/astub.cpp` line 678 `case 32767: return "SECRET AREA"`; lines 979-980 count sectors with lotag 32767; `m32help.hlp` line 391 `32767 : Secret Room` | Confirmed editor convention. |
+| Secret door/passage | Search of `source/duke3d/src/*.cpp` found no separate secret-door sprite/lotag in this checkout; credit is triggered by entering a sector with lotag 32767 | Generated secret rooms are regular connected sectors tagged 32767. We do not invent a masked secret-door tile; see `docs/decisions.md`. |
+
+### Sector shade and visibility
+
+| What | Source | Conclusion |
+|---|---|---|
+| Shade field range | `buildtypes.h` `sectortypev7` fields `ceilingshade`/`floorshade` are `i8` (offset table above); catalog loader validates `shade_range` endpoints in `-128..=127` and ordered | Per-sector shade is drawn from the theme's `shade_range` and written to ceiling/floor/wall shade. |
+| Visibility semantics | `source/build/src/engine.cpp` line 2817 and lines 4190-4191: `if (sec->visibility != 0) globvis = mulscale4(globvis, (uint8_t)(sec->visibility+16))` | 0 means use global visibility. Non-zero values scale `globvis`; the generator draws 0..=16 as a gentle ambience policy range. |
+| Visibility field range | `astub.cpp` line 4516 allows 0..255 (editor byte field) | `u8` map field; our 0..=16 stays well inside the legal range. |
+
+### Validator exceptions introduced in milestone 8 (narrow, not weakened)
+
+- A sector with door lotag low byte 20 may have `ceiling_z == floor_z` (closed
+  ST_20 door). Other sectors still require `ceiling_z < floor_z`, and a door
+  with `ceiling_z > floor_z` still fails (`sector.cpp` 859-891; `premap.cpp`
+  1332-1341).
+- An `ACTIVATORLOCKED`/`ACTIVATOR` companion sprite inside a closed ST_20 door
+  sector may sit at `z == floor_z == ceiling_z`; it is the invisible structural
+  companion required by `game.cpp` 2835-2841. All other sprites still require
+  `ceiling_z < z <= floor_z`.
+- Ceiling-clearance validation uses the catalog's decor `tile_height` (fallback
+  64) and `spriteheightofsptr` (`engine.cpp` 12590) plus the `cstat & 128`
+  center offset (12594-12595).

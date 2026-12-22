@@ -574,7 +574,8 @@ pub(crate) fn populate_planned(
             }
         }
 
-        // 2. Pickups. Keys are excluded until milestone 8.
+        // 2. Pickups. Keys are placed explicitly above when --keys is on;
+        // the random pickup table never rolls extra keys.
         let pickup_slots = scaled_budget(budget.pickup_budget, item_density);
         place_pickups(
             catalog,
@@ -788,7 +789,7 @@ fn place_pickups(
     let mut scarce = Vec::new();
     let mut regular = Vec::new();
     for (index, pickup) in catalog.pickups.iter().enumerate() {
-        // Keys and locked doors are milestone 8.
+        // Keys are placed deterministically in key rooms, not by this table.
         if pickup.kind == PickupKind::Key {
             continue;
         }

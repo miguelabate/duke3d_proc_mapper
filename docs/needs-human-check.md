@@ -323,12 +323,86 @@ Checklist:
 - [ ] Press `'` then `D` in Mapster32 to cycle the actor skill display and confirm the `lotag` thresholds count actors per skill.
 - [ ] Characters and objects look like what their catalog names claim (the shipped entries are still drafts; see the milestone 5/6 review checklists).
 
-## Milestone 8: ceiling height and decor fit (playtest additions)
+## Milestone 8: heights, decor fit, themes, doors, keys, secrets
 
-Added from the milestone 7 playtest (where `64 << 8` ceilings felt cramped and
-tall `TREE1` decor clipped into the ceiling). Verify these in EDuke32 and
-Mapster32 once milestone 8 lands:
+Milestone 8 raises the default room height to `128 << 8`, varies room/corridor
+heights (minimum clearance `80 << 8`), adds `ST_20` doors, catalog theme
+textures/shade/visibility, decor vertical fit, `--keys` locked doors,
+`--secrets`, and `init-catalog --art`.
 
-- [ ] Rooms feel comfortably tall at the new `128 << 8` default height (and varied-height rooms/corridors never feel cramped or drop below `80 << 8` clearance).
-- [ ] No tall decor sprite (such as `TREE1`) pokes into or gets clipped by a room or corridor ceiling.
-- [ ] Lower-ceilinged sectors only receive decor that fits with headroom, or skip tall decor cleanly rather than clipping or distorting sprite scale.
+Same base GRP rules as all earlier checks: use `-j /home/miguel/games/duke3d`
+and `-map <path>` with EDuke32 (never `-g` for the base GRP). `out/` is
+git-ignored.
+
+### Generate the M8 maps
+
+From the repo root (`/home/miguel/code/duke3d_proc_mapper`):
+
+```sh
+cargo run -p cli -- generate-room --out out/m8_room.map
+cargo run -p cli -- generate-two-rooms --out out/m8_two_rooms.map
+cargo run -p cli -- generate --seed 1 --rooms 10 --difficulty 3 --out out/m8_nocat.map
+cargo run -p cli -- generate --seed 1 --rooms 10 --loops 2 --out out/m8_nocat_loops2.map
+cargo run -p cli -- generate --seed 1 --rooms 10 --difficulty 3 --catalog catalogs/ --theme fixture --out out/m8_theme.map
+cargo run -p cli -- generate --seed 1 --rooms 10 --difficulty 3 --catalog catalogs/ --theme fixture --keys --secrets 1 --out out/m8_keys_secrets.map
+cargo run -p cli -- generate --seed 2 --rooms 10 --difficulty 5 --catalog catalogs/ --theme fixture --keys --secrets 1 --out out/m8_seed2_keys.map
+```
+
+The shipped catalog is unreviewed, so `generate --catalog catalogs/` prints the
+expected `reviewed = false` warning plus a `tile_height` warning for `TREE1`
+(64 px fallback). `--strict-catalog` and `--shareware` still fail until a human
+reviews the entries.
+
+Optional decor-fit check with your own ART (in `out/`, never committed):
+
+```sh
+cargo run -p cli -- init-catalog \
+  --names-h vendor-ref/eduke32/source/duke3d/src/names.h \
+  --art /path/to/your/TILES000.ART \
+  --out out/m8_draft_catalog
+```
+
+Then inspect `out/m8_draft_catalog/decor.toml` for `tile_height = <n>` on
+`TREE1` (or whichever decor names were drafted) and load the draft catalog
+with `--catalog` only if it is strict-valid/reviewed as needed.
+
+### Load in EDuke32
+
+```sh
+/home/miguel/code/duke3d_proc_mapper/vendor-ref/eduke32/eduke32 \
+  -j /home/miguel/games/duke3d \
+  -map /home/miguel/code/duke3d_proc_mapper/out/m8_keys_secrets.map
+```
+
+Repeat for `out/m8_room.map`, `out/m8_two_rooms.map`, `out/m8_nocat.map`,
+`out/m8_nocat_loops2.map`, `out/m8_theme.map`, and `out/m8_seed2_keys.map`.
+
+Checklist:
+
+- [ ] `m8_room.map` and `m8_two_rooms.map` load and are visibly taller than the earlier 64-pixel rooms; the player is not crushed and jumping does not clip the ceiling.
+- [ ] `m8_nocat.map` / `m8_nocat_loops2.map`: rooms and corridors have some floor/ceiling height variation, no sector feels cramped (nothing below 80 editor pixels of clearance), and every doorway has a visible `ST_20` ceiling door that opens and closes with Open (use) from either side. Door panels show the door tile when closed.
+- [ ] `m8_theme.map`: with the `fixture` theme, surfaces are the drafted `BRICK` tile and shade is uniform `[0,0]`; with a human-themed catalog, wall/floor/ceiling/door tiles match the theme, room brightness varies within `shade_range`, and lighting/visibility looks sensible (no pitch-black rooms).
+- [ ] No tall decor sprite (such as `TREE1`) pokes into or gets clipped by a room or corridor ceiling; lower-ceilinged sectors skip tall decor cleanly rather than clipping or distorting sprite scale.
+- [ ] `m8_keys_secrets.map` / `m8_seed2_keys.map`: the blue `ACCESSCARD` key is visible on the floor in a room on the start side of the locked door and can be picked up.
+- [ ] Using the `ACCESSSWITCH` wall without the card refuses (Need Blue Key quote); picking up the blue card then using the switch unlocks the door (quote/feedback), and the locked door then opens with Open. The locked door cannot be opened directly before unlocking.
+- [ ] Entering the secret room awards secret credit (HUD `S:1/...` or found-secret quote) and the secret sector lotag clears after the first entry.
+- [ ] `m8_seed2_keys.map` at difficulty 5 still reaches the exit, enemies/pickups scale, and no key/door/enemy blocks a doorway or corridor.
+
+### Open in Mapster32
+
+```sh
+/home/miguel/code/duke3d_proc_mapper/vendor-ref/eduke32/mapster32 \
+  -j /home/miguel/games/duke3d \
+  /home/miguel/code/duke3d_proc_mapper/out/m8_keys_secrets.map
+```
+
+Checklist:
+
+- [ ] The map opens with no corruption dialog.
+- [ ] Room/corridor sectors have varied floor and ceiling z; no walkable room/corridor height is below 80 editor pixels; adjacent portal floor steps are small (<=20 pixels).
+- [ ] Door sectors have lotag 20 (`CEILING DOOR`), `ceilingz == floorz` when closed, two red portal walls, and two solid side walls. Door faces use the theme `door_tile` (or `BRICK` 626 without `--catalog`).
+- [ ] On `m8_keys_secrets.map`, the locked door sector contains an invisible `ACTIVATORLOCKED` sprite (picnum 4, lotag matching the switch); the approach-side solid wall has picnum 130 (`ACCESSSWITCH`), pal 0 (blue), and the same lotag. Key sprite picnum 60 (`ACCESSCARD`) has pal 0 and sits on the floor in a room before the lock.
+- [ ] Exactly one secret room sector has lotag 32767 (`SECRET AREA`); verify `--secrets 1` produced one tagged sector.
+- [ ] `TREE1` decor has `tile_height` when harvested from ART (or is flagged by the load warning); no sprite pokes above its sector ceiling.
+- [ ] `init-catalog --art` drew `tile_height` from a synthetic/real user ART without committing any ART/GRP into the repo.
+- [ ] Tall `TREE1` tiles and door/theme textures look right in the tile selector; record any mismatches rather than guessing replacements in code.

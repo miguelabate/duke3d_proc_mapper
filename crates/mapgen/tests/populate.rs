@@ -184,7 +184,7 @@ fn theme_application_is_deterministic_and_applies_tiles_shade_and_visibility() {
 #[test]
 fn keys_locks_secrets_and_theme_validate_across_seeds_and_difficulties() {
     let catalog = shipped_catalog();
-    for seed in 0..8u64 {
+    for seed in 0..12u64 {
         for difficulty in 1..=5u8 {
             let params = GenerateParams::try_new_with_population(
                 seed, 8, 0, 6, 10, difficulty, None, None, None,
