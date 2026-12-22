@@ -29,6 +29,7 @@ use crate::geometry::{clockdir, point_in_polygon, point_on_boundary, ClockDir};
 use crate::mapfile::{
     Map, MAP_VERSION, MAX_SECTORS, MAX_SPRITES, MAX_STATUS, MAX_TILES, MAX_WALLS,
 };
+use crate::populate::MIN_SPRITE_SPACING;
 use crate::portals::{self, PortalError};
 
 /// Why a map failed the milestone 1 checks.
@@ -145,6 +146,8 @@ pub enum ValidationError {
         statnum: i16,
         max_status: i16,
     },
+    #[error("sprites {a} and {b} are closer than the minimum spacing of {min} Build units")]
+    SpriteSpacing { a: usize, b: usize, min: i32 },
     #[error("map has no level exit (a NUKEBUTTON sprite the player can use)")]
     MissingExit,
     #[error("exit sprite {sprite} is not a usable nuke button: {reason}")]
@@ -434,6 +437,30 @@ fn check_sprites(map: &Map) -> Result<(), ValidationError> {
                 ceiling_z,
                 floor_z,
             });
+        }
+    }
+    check_sprite_spacing(map)?;
+    Ok(())
+}
+
+/// SPEC.md section 7 requires minimum spacing between placed sprites. The
+/// population module uses per-entry clearance radii; the validator enforces
+/// the global floor from [`MIN_SPRITE_SPACING`] so a placement bug cannot
+/// silently stack sprites. This runs after the per-sprite geometry checks.
+fn check_sprite_spacing(map: &Map) -> Result<(), ValidationError> {
+    let min = i64::from(MIN_SPRITE_SPACING);
+    let min_sq = min * min;
+    for a in 0..map.sprites.len() {
+        for b in (a + 1)..map.sprites.len() {
+            let dx = i64::from(map.sprites[a].x.get()) - i64::from(map.sprites[b].x.get());
+            let dy = i64::from(map.sprites[a].y.get()) - i64::from(map.sprites[b].y.get());
+            if dx * dx + dy * dy < min_sq {
+                return Err(ValidationError::SpriteSpacing {
+                    a,
+                    b,
+                    min: MIN_SPRITE_SPACING,
+                });
+            }
         }
     }
     Ok(())
@@ -841,6 +868,22 @@ mod tests {
         assert!(matches!(
             validate(&map),
             Err(ValidationError::SpriteZ { sprite: 0, .. })
+        ));
+    }
+
+    #[test]
+    fn stacked_sprites_fail_the_minimum_spacing_check() {
+        let mut map = clockwise_room();
+        let mut stacked = map.sprites[0];
+        // Same position as the exit, but not a second exit picnum so the
+        // spacing check, not field_defect, reports it.
+        stacked.picnum = PicNum::new(1);
+        stacked.x = map.sprites[0].x;
+        stacked.y = map.sprites[0].y;
+        map.sprites.push(stacked);
+        assert!(matches!(
+            validate(&map),
+            Err(ValidationError::SpriteSpacing { a: 0, b: 1, .. })
         ));
     }
 }

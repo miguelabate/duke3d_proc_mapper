@@ -4,7 +4,9 @@
 //! Milestone 3 adds `generate`: a seeded BSP layout of rooms and corridors.
 //! Milestone 5 adds optional catalog loading on `generate`. The library parses
 //! the text; this binary reads the files. Milestone 6 adds `init-catalog`,
-//! which writes a draft catalog instead of a map.
+//! which writes a draft catalog instead of a map. Milestone 7 populates the
+//! generated map from the loaded catalog (enemies, pickups, decor) with
+//! difficulty and density controls.
 
 mod catalog_io;
 mod init_catalog;
@@ -33,8 +35,9 @@ enum Command {
     /// Rooms are placed by recursive partition, then joined by a spanning tree
     /// and `--loops` extra corridors. Player 1's start is the map header, in
     /// the top-left room, not an APLAYER sprite. The exit is a nuke button in
-    /// the farthest room. `--difficulty` is accepted so the documented command
-    /// works; it does not change the map yet.
+    /// the farthest room. With `--catalog`, enemies, pickups, and decor are
+    /// placed from the catalog; without it the map keeps the verified fixture
+    /// layout and no catalog sprites are placed.
     Generate {
         /// Seed for generation. If omitted, one `u64` is drawn from OS entropy,
         /// printed, and used for every later choice.
@@ -52,13 +55,30 @@ enum Command {
         /// each side).
         #[arg(long, value_parser = parse_room_size, default_value = "6-10")]
         room_size: RoomSize,
-        /// Skill level 1-5. Parsed and ignored until enemies exist.
-        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=5))]
-        difficulty: Option<u8>,
+        /// Skill level 1-5. Scales enemy count/tier and pickup scarcity when
+        /// `--catalog` is used. Default 3 (docs/decisions.md). Without a
+        /// catalog it is accepted but cannot change the fixture map.
+        #[arg(
+            long,
+            value_parser = clap::value_parser!(u8).range(1..=5),
+            default_value_t = mapgen::DEFAULT_DIFFICULTY
+        )]
+        difficulty: u8,
+        /// Enemy density 0.0-1.0. Overrides the density implied by
+        /// `--difficulty`. Requires `--catalog`.
+        #[arg(long, value_parser = parse_density)]
+        enemies: Option<f64>,
+        /// Pickup density 0.0-1.0. `0.0` suppresses pickups. Requires
+        /// `--catalog`.
+        #[arg(long, value_parser = parse_density)]
+        items: Option<f64>,
+        /// Decorative sprite density 0.0-1.0. `0.0` suppresses decor. Requires
+        /// `--catalog`.
+        #[arg(long, value_parser = parse_density)]
+        decor: Option<f64>,
         /// Catalog directory. If omitted, the map uses the verified fixture
-        /// tiles and `catalogs/` is not read. SPEC.md lists that directory as
-        /// the default; this milestone keeps the fixture as the default so
-        /// existing maps stay byte-identical. See docs/decisions.md.
+        /// tiles, does not read `catalogs/`, and places no catalog sprites, so
+        /// existing goldens stay byte-identical. See docs/decisions.md.
         /// Textures from the catalog are validated but not applied yet.
         #[arg(long)]
         catalog: Option<PathBuf>,
@@ -182,6 +202,16 @@ fn parse_room_size(raw: &str) -> std::result::Result<RoomSize, String> {
     Ok(RoomSize { min, max })
 }
 
+fn parse_density(raw: &str) -> std::result::Result<f64, String> {
+    let value: f64 = raw
+        .parse()
+        .map_err(|_| format!("density must be a number between 0.0 and 1.0, got {raw}"))?;
+    if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+        return Err(format!("density must be between 0.0 and 1.0, got {raw}"));
+    }
+    Ok(value)
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
@@ -190,7 +220,10 @@ fn main() -> Result<()> {
             rooms,
             loops,
             room_size,
-            difficulty: _,
+            difficulty,
+            enemies,
+            items,
+            decor,
             catalog,
             theme,
             shareware,
@@ -198,9 +231,14 @@ fn main() -> Result<()> {
             names_h,
             out,
         } => {
-            // These flags have nothing to filter until a catalog is loaded.
-            // Reject them before drawing a seed so a usage error is not paired
-            // with a seed that never generated a map.
+            // These flags have nothing to filter or populate until a catalog
+            // is loaded. Reject them before drawing a seed so a usage error is
+            // not paired with a seed that never generated a map.
+            if catalog.is_none() && (enemies.is_some() || items.is_some() || decor.is_some()) {
+                bail!(
+                    "--enemies, --items, and --decor require --catalog (without --catalog, generate keeps the verified fixture layout and places no catalog sprites)"
+                );
+            }
             if catalog.is_none()
                 && (theme.is_some() || shareware || strict_catalog || names_h.is_some())
             {
@@ -214,24 +252,39 @@ fn main() -> Result<()> {
             };
             // Printed even when generation fails, so the run can be repeated.
             println!("seed: {seed}");
-            if let Some(dir) = catalog {
-                catalog_io::load_for_generate(&catalog_io::CatalogRequest {
-                    dir,
-                    theme,
-                    shareware_only: shareware,
-                    require_reviewed: strict_catalog,
-                    names_h,
-                })?;
-            }
-            let params =
-                mapgen::GenerateParams::try_new(seed, rooms, loops, room_size.min, room_size.max)?;
-            let map = mapgen::generate(&params)?;
+            let loaded_catalog = match catalog {
+                Some(dir) => Some(catalog_io::load_for_generate(
+                    &catalog_io::CatalogRequest {
+                        dir,
+                        theme,
+                        shareware_only: shareware,
+                        require_reviewed: strict_catalog,
+                        names_h,
+                    },
+                )?),
+                None => None,
+            };
+            let params = mapgen::GenerateParams::try_new_with_population(
+                seed,
+                rooms,
+                loops,
+                room_size.min,
+                room_size.max,
+                difficulty,
+                enemies,
+                items,
+                decor,
+            )?;
+            let map = match loaded_catalog.as_ref() {
+                Some(catalog) => mapgen::generate_with_catalog(&params, catalog)?,
+                None => mapgen::generate(&params)?,
+            };
             write_map(
                 &out,
                 &map,
                 &format!(
-                    "{rooms} rooms, {loops} extra loops, room size {}-{}",
-                    room_size.min, room_size.max
+                    "{rooms} rooms, {loops} extra loops, room size {}-{}, difficulty {}",
+                    room_size.min, room_size.max, difficulty
                 ),
             )
         }

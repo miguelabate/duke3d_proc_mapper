@@ -20,8 +20,8 @@ fn run(args: &[&str]) -> std::process::Output {
 }
 
 #[test]
-fn generate_with_the_shipped_catalog_matches_the_fixture_golden() {
-    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("catalog_golden.map");
+fn generate_with_the_shipped_catalog_populates_the_map() {
+    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("catalog_populated.map");
     let output = Command::new(bin_path())
         .args(["generate", "--seed", "1", "--rooms", "10", "--catalog"])
         .arg(catalogs_dir())
@@ -41,11 +41,22 @@ fn generate_with_the_shipped_catalog_matches_the_fixture_golden() {
     );
     assert!(
         stderr.contains("not applied"),
-        "the note that tiles are not applied should be printed: {stderr}"
+        "the note that textures are not applied should be printed: {stderr}"
     );
     let written = std::fs::read(&out).expect("read generated map");
+    let map = mapgen::Map::read_bytes(&written).expect("generated map parses");
+    assert!(
+        map.sprites.len() > 1,
+        "catalog generation must place catalog sprites"
+    );
+    // Sprite 0 stays the exit, as in milestone 4.
+    assert_eq!(map.sprites[0].picnum, mapgen::fixture::NUKEBUTTON);
     let golden = include_bytes!("../../../tests/golden/generate_seed1_rooms10.map");
-    assert_eq!(written, golden.as_slice());
+    assert_ne!(
+        written.as_slice(),
+        golden.as_slice(),
+        "a populated map differs from the no-catalog fixture golden"
+    );
 }
 
 #[test]
