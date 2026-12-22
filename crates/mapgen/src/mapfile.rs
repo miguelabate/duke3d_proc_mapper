@@ -52,6 +52,10 @@ pub const CSTAT_WALL_MASKED: u16 = 1 << 4;
 /// is this bit, so a hitscan with that mask stops on the sprite instead of
 /// the wall behind it.
 pub const CSTAT_SPRITE_BLOCK: u16 = 1;
+/// `CSTAT_SPRITE_BLOCK_HITSCAN` (bit 8). Hitscan shots stop on the sprite.
+/// Blocking decor in `A_Spawn` gets `cstat = 257`, which is this bit plus
+/// [`CSTAT_SPRITE_BLOCK`].
+pub const CSTAT_SPRITE_BLOCK_HITSCAN: u16 = 1 << 8;
 /// `CSTAT_SPRITE_ALIGNMENT_WALL` (bit 4). The sprite is flat, not a face sprite.
 pub const CSTAT_SPRITE_ALIGNMENT_WALL: u16 = 1 << 4;
 /// `CSTAT_SPRITE_ONE_SIDED` (bit 6). The back of a wall sprite is not drawn.

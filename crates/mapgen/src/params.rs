@@ -20,6 +20,10 @@ pub const DEFAULT_ROOM_MIN: u32 = 6;
 /// Upper end of the CLI default room-size range, in tiles.
 pub const DEFAULT_ROOM_MAX: u32 = 10;
 
+/// CLI default for `--difficulty` when omitted. The value is generator policy,
+/// not an engine constant; see `docs/decisions.md`.
+pub const DEFAULT_DIFFICULTY: u8 = 3;
+
 /// Why generation refused a request before or during layout.
 #[derive(Debug, thiserror::Error)]
 pub enum GenerateError {
@@ -57,13 +61,26 @@ pub enum GenerateError {
     Split(#[from] crate::portals::SplitError),
     #[error("generated map failed validation: {0}")]
     Invalid(#[from] crate::validate::ValidationError),
+    #[error("difficulty must be from 1 to 5, got {0}")]
+    Difficulty(u8),
+    #[error("{name} density must be between 0.0 and 1.0, got {value}")]
+    Density { name: &'static str, value: f64 },
     #[error("internal layout error: {0}")]
     Internal(String),
 }
 
+fn check_density(name: &'static str, value: Option<f64>) -> Result<(), GenerateError> {
+    if let Some(value) = value {
+        if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+            return Err(GenerateError::Density { name, value });
+        }
+    }
+    Ok(())
+}
+
 /// Seed and layout knobs. Construct with [`GenerateParams::try_new`] so a bad
 /// range is an error, not a panic.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GenerateParams {
     /// Seed for `ChaCha8Rng`. The only source of randomness inside generation.
     pub seed: u64,
@@ -77,10 +94,21 @@ pub struct GenerateParams {
     pub room_size_min: u32,
     /// Maximum room side, in tiles. A cap: a partition may force a smaller room.
     pub room_size_max: u32,
+    /// Skill difficulty 1-5. It only affects catalog population; without a
+    /// catalog the map is byte-identical to the fixture layout.
+    pub difficulty: u8,
+    /// Optional override for enemy density. `None` uses the difficulty curve.
+    pub enemy_density: Option<f64>,
+    /// Optional pickup density 0.0-1.0. `None` uses the built-in default.
+    pub item_density: Option<f64>,
+    /// Optional decorative sprite density 0.0-1.0. `None` uses the built-in default.
+    pub decor_density: Option<f64>,
 }
 
 impl GenerateParams {
-    /// Validate ranges. Does not generate a map.
+    /// Validate ranges. Does not generate a map. Uses the default difficulty
+    /// and no density overrides, so callers without a catalog keep the
+    /// milestone 1-6 bytes unchanged.
     pub fn try_new(
         seed: u64,
         rooms: u32,
@@ -88,12 +116,42 @@ impl GenerateParams {
         room_size_min: u32,
         room_size_max: u32,
     ) -> Result<Self, GenerateError> {
+        Self::try_new_with_population(
+            seed,
+            rooms,
+            loops,
+            room_size_min,
+            room_size_max,
+            DEFAULT_DIFFICULTY,
+            None,
+            None,
+            None,
+        )
+    }
+
+    /// Validate ranges including the population knobs.
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_new_with_population(
+        seed: u64,
+        rooms: u32,
+        loops: u32,
+        room_size_min: u32,
+        room_size_max: u32,
+        difficulty: u8,
+        enemy_density: Option<f64>,
+        item_density: Option<f64>,
+        decor_density: Option<f64>,
+    ) -> Result<Self, GenerateError> {
         let params = Self {
             seed,
             rooms,
             loops,
             room_size_min,
             room_size_max,
+            difficulty,
+            enemy_density,
+            item_density,
+            decor_density,
         };
         params.check()?;
         Ok(params)
@@ -106,6 +164,12 @@ impl GenerateParams {
                 max: MAX_SECTORS,
             });
         }
+        if !(1..=5).contains(&self.difficulty) {
+            return Err(GenerateError::Difficulty(self.difficulty));
+        }
+        check_density("enemies", self.enemy_density)?;
+        check_density("items", self.item_density)?;
+        check_density("decor", self.decor_density)?;
         if self.room_size_min < MIN_ROOM_TILES {
             return Err(GenerateError::RoomTooNarrow {
                 min: self.room_size_min,

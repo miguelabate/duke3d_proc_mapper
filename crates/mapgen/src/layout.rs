@@ -21,7 +21,11 @@
 //! 7. The exit is a nuke button in the room farthest from the start on the
 //!    room graph (corridors are not nodes). Ties take the smaller room index.
 //!    The button is mounted on that room's solid wall farthest from the start.
-//! 8. The validator must pass before the map is returned. That requires
+//! 8. When a catalog is supplied (milestone 7), the population module places
+//!    enemies, pickups, and decor in the same sectors and keeps the exit as
+//!    sprite 0. Without a catalog this step does nothing and the RNG stream is
+//!    unchanged, so the earlier golden maps stay byte-identical.
+//! 9. The validator must pass before the map is returned. That requires
 //!    reciprocal portals, every sector reachable from the start, a usable
 //!    exit, and start-to-exit reachability. There is no key-before-lock check
 //!    yet, and a failed layout is still a clean error (no derived-seed retry).
@@ -36,6 +40,7 @@ use rand::Rng;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
+use crate::catalog::Catalog;
 use crate::exit;
 use crate::fixture::BRICK;
 use crate::mapfile::{
@@ -43,6 +48,7 @@ use crate::mapfile::{
     MAP_VERSION,
 };
 use crate::params::{GenerateError, GenerateParams};
+use crate::populate::{self, Area, BuildRect, Portal};
 use crate::portals::{self, NO_SECTOR, NO_WALL};
 use crate::room::{self, EDITOR_HALF_HEIGHT_PIXELS, EDITOR_YREPEAT, STANDING_OFFSET_PIXELS};
 use crate::units::{BuildAngle, BuildXy, PicNum, ScaledZ, TILE_XY};
@@ -85,14 +91,32 @@ const COORD_LIMIT: i32 = 65536;
 /// default and the value Mapster32 paints red. Milestone 2, `docs/verify.md`.
 const OPENING_CSTAT: u16 = 0;
 
-/// Build a validated map. Same params always return the same bytes.
+/// Build a validated map from layout alone. Same params always return the same
+/// bytes. No catalog sprites are placed; this is the path that keeps the
+/// milestone 1-6 goldens byte-identical.
 pub fn generate(params: &GenerateParams) -> Result<Map, GenerateError> {
+    generate_impl(params, None)
+}
+
+/// Build a validated map and populate it with enemies, pickups, and decor
+/// from a loaded catalog (milestone 7).
+///
+/// The same seed, params, and catalog always produce the same bytes. Without
+/// a catalog, call [`generate`] instead so no population RNG draws are added.
+pub fn generate_with_catalog(
+    params: &GenerateParams,
+    catalog: &Catalog,
+) -> Result<Map, GenerateError> {
+    generate_impl(params, Some(catalog))
+}
+
+fn generate_impl(params: &GenerateParams, catalog: Option<&Catalog>) -> Result<Map, GenerateError> {
     params.check()?;
     // `seed_from_u64` is the only place the seed enters. Later draws read this
     // generator and nothing else.
     let mut rng = ChaCha8Rng::seed_from_u64(params.seed);
     let layout = build_layout(params, &mut rng)?;
-    let map = emit_map(&layout)?;
+    let map = emit_map(&layout, catalog, params, &mut rng)?;
     validate::validate(&map)?;
     Ok(map)
 }
@@ -1048,7 +1072,12 @@ fn choose_start(rooms: &[Room]) -> usize {
         .unwrap_or(0)
 }
 
-fn emit_map(layout: &Layout) -> Result<Map, GenerateError> {
+fn emit_map(
+    layout: &Layout,
+    catalog: Option<&Catalog>,
+    params: &GenerateParams,
+    rng: &mut ChaCha8Rng,
+) -> Result<Map, GenerateError> {
     let mut draft = Vec::new();
     let mut ranges = Vec::new();
     let mut order = vec![layout.start];
@@ -1106,6 +1135,35 @@ fn emit_map(layout: &Layout) -> Result<Map, GenerateError> {
         .map(|range| editor_sector(range, ceiling_z, floor_z))
         .collect();
 
+    // Population draws only when a catalog was supplied. Without one this
+    // block does nothing and the RNG is not advanced any further, so the
+    // no-catalog maps stay byte-identical to milestones 3-6.
+    let populated = match catalog {
+        Some(catalog) => {
+            let areas = build_areas(layout)?;
+            populate::populate(
+                catalog,
+                params,
+                &areas,
+                layout.rooms.len(),
+                layout.start,
+                exit_room,
+                &layout.edges,
+                (start_x, start_y),
+                (exit_sprite.x, exit_sprite.y),
+                floor_z,
+                rng,
+            )
+        }
+        None => Vec::new(),
+    };
+
+    let mut sprites = Vec::with_capacity(1 + populated.len());
+    // Keep the exit first: milestone 4 tests and the validator treat sprite 0
+    // as the level exit in generated maps.
+    sprites.push(exit_sprite);
+    sprites.extend(populated);
+
     Ok(Map {
         version: MAP_VERSION,
         start: PlayerStart {
@@ -1118,8 +1176,63 @@ fn emit_map(layout: &Layout) -> Result<Map, GenerateError> {
         },
         sectors,
         walls,
-        sprites: vec![exit_sprite],
+        sprites,
     })
+}
+
+/// Convert the private layout rectangles into the neutral geometry the
+/// population module sees: Build-unit bounds and portal segments.
+fn build_areas(layout: &Layout) -> Result<Vec<Area>, GenerateError> {
+    let room_count = layout.rooms.len();
+    let mut areas = Vec::with_capacity(room_count + layout.corridors.len());
+    for (room_index, room) in layout.rooms.iter().enumerate() {
+        let sector = room_sector(layout.start, room_count, room_index);
+        let rect = BuildRect::from_tiles(room.rect.x, room.rect.y, room.rect.w, room.rect.h);
+        let portals = opening_portals(room.rect, &room.doors)?;
+        areas.push(Area {
+            sector,
+            rect,
+            portals,
+            room: Some(room_index),
+        });
+    }
+    for (corridor_index, corridor) in layout.corridors.iter().enumerate() {
+        let sector = i16::try_from(room_count + corridor_index).map_err(|_| {
+            GenerateError::Internal("too many sectors for an i16 index".to_string())
+        })?;
+        let rect = BuildRect::from_tiles(
+            corridor.rect.x,
+            corridor.rect.y,
+            corridor.rect.w,
+            corridor.rect.h,
+        );
+        let portals = opening_portals(corridor.rect, &corridor.openings)?;
+        areas.push(Area {
+            sector,
+            rect,
+            portals,
+            room: None,
+        });
+    }
+    Ok(areas)
+}
+
+fn opening_portals(
+    rect: TileRect,
+    openings: &[Vec<Opening>; 4],
+) -> Result<Vec<Portal>, GenerateError> {
+    let mut portals = Vec::new();
+    for side in Side::all() {
+        for opening in &openings[side.index()] {
+            let first = point_on_side(rect, side, opening.start);
+            let second = point_on_side(rect, side, opening.end);
+            portals.push(Portal {
+                a: (scale_tile(first.0)?, scale_tile(first.1)?),
+                b: (scale_tile(second.0)?, scale_tile(second.1)?),
+            });
+        }
+    }
+    Ok(portals)
 }
 
 /// Sector index of a room, matching the order [`emit_map`] writes sectors.

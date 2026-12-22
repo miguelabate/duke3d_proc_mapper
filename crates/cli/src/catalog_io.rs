@@ -4,15 +4,17 @@
 //! [`mapgen::catalog::load`] in strict mode. `unclassified.toml` is skipped
 //! on purpose: SPEC.md section 14.1 says generate ignores it.
 //!
-//! A successful load does not change the map. Theme tiles are not applied
-//! until milestone 8. See `docs/decisions.md`.
+//! A successful load returns the [`Catalog`] to the caller, which populates
+//! enemies, pickups, and decor from it (milestone 7). Theme tiles are still
+//! not applied to geometry until milestone 8. See `docs/decisions.md`.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use mapgen::catalog::{
-    self, CatalogFiles, CatalogMode, CatalogText, LoadOptions, NameTableSource, OptionalFile,
-    DECOR_FILE, ENEMIES_FILE, PICKUPS_FILE, RESOLVED_NAMES_FILE, ROOMS_FILE, THEMES_FILE,
+    self, Catalog, CatalogFiles, CatalogMode, CatalogText, LoadOptions, NameTableSource,
+    OptionalFile, DECOR_FILE, ENEMIES_FILE, PICKUPS_FILE, RESOLVED_NAMES_FILE, ROOMS_FILE,
+    THEMES_FILE,
 };
 
 /// Flags that only mean something once a catalog directory is being loaded.
@@ -24,9 +26,9 @@ pub struct CatalogRequest {
     pub names_h: Option<PathBuf>,
 }
 
-/// Load and validate `request`. Prints warnings to stderr. Returns after the
-/// catalog is known to be usable; the caller still generates from the fixture.
-pub fn load_for_generate(request: &CatalogRequest) -> Result<()> {
+/// Load and validate `request`. Prints warnings to stderr and returns the
+/// catalog so the caller can populate the map from it.
+pub fn load_for_generate(request: &CatalogRequest) -> Result<Catalog> {
     if !request.dir.is_dir() {
         bail!(
             "catalog directory {} does not exist or is not a directory",
@@ -98,14 +100,14 @@ pub fn load_for_generate(request: &CatalogRequest) -> Result<()> {
         .as_deref()
         .unwrap_or("(none selected)");
     eprintln!(
-        "catalog: loaded {} theme(s), {} enemies, {} pickups, {} decor from {} (theme {theme}; textures are not applied to the map in this milestone)",
+        "catalog: loaded {} theme(s), {} enemies, {} pickups, {} decor from {} (theme {theme}; textures are not applied to the map in this milestone; enemies, pickups, and decor are placed)",
         catalog.themes.len(),
         catalog.enemies.len(),
         catalog.pickups.len(),
         catalog.decor.len(),
         request.dir.display(),
     );
-    Ok(())
+    Ok(catalog)
 }
 
 fn joined(dir: &Path, name: &str) -> String {

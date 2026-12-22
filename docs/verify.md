@@ -422,3 +422,65 @@ Each row is a pattern in `data/name-patterns.toml`. "Matches" is every name in t
 | prefix `CANWITHSOMETHING` | `CANWITHSOMETHING` and `2`/`3`/`4` | Decor, not blocking. Same barrel fallthrough. | contains `CAN` also hits `CANNON` and `MUSICANDSFX`. |
 | exact `RUBBERCAN`, `WOODENHORSE`, `FIREVASE`, `HORSEONSIDE` | those names | Decor, not blocking. Same fallthrough. | Not a shared substring that stays inside the set. |
 | exact `TIRE`, `CONE`, `BOX`, `TOILET`, `STALL`, `FANSPRITE` | those names | Decor, blocking. `TIRE`/`CONE`/`BOX` are the `cstat = 257` group with `TREE`. `TOILET`/`STALL` set `cstat \|= 257` around line 2344. `FANSPRITE` is in the `cstat \|= 257` group around line 2611. | Exact, so `STALLBROKE` and `TOILETWATER` stay unclassified. They were not in the cited case lists. |
+
+## Milestone 7: enemy, pickup, and decor population
+
+Sources consulted 2026-12-21, still under `vendor-ref/eduke32/`. Nothing here
+was taken from memory or the web. No new picnum is hardcoded: every placed
+sprite's picnum comes from the loaded catalog, whose names resolve through
+`names.h` / `names.resolved.toml`. The values below are sprite fields, cstat
+bits, skill rules, and limits.
+
+### Skill filtering
+
+| What | Source | Conclusion |
+|---|---|---|
+| Map sprites are spawned at level start | `source/duke3d/src/premap.cpp` `G_SpawnAllSprites` around line 1278: every slot with `statnum < MAXSTATUS` calls `A_Spawn(-1, i)` | A map-file sprite is processed by `A_Spawn`; its file `statnum` is 0 (default). |
+| Skill check | `source/duke3d/src/game.cpp` `A_Spawn` around line 2103: `if ((pSprite->lotag > ud.player_skill) || ud.monsters_off == 1)` | The field is `lotag`. A map actor whose `lotag` is greater than the player's skill is hidden (`xrepeat = yrepeat = 0`, moved to `STAT_MISC`). |
+| What `ud.player_skill` holds | `source/duke3d/src/menus.cpp` lines 2860 and 3927: `ud.m_player_skill = M_SKILL.currentEntry+1`. `source/duke3d/src/global.cpp` line 37 has four stock names: Piece Of Cake, Let's Rock, Come Get Some, Damn I'm Good. `source/duke3d/src/cmdline.cpp` line 165 defaults to 2 | Stock selectable values are 1..=4. `lotag` 1 is visible from skill 1 up; `lotag` 4 only at the hardest stock skill; `lotag` 5 would be hidden at every stock skill. |
+| Editor skill display agrees | `source/duke3d/src/astub.cpp` lines 987–990 count `lotag <= 1..4` for Skill 1..4; lines 10707–10709 hide when `skill != 4 && lotag > skill + 1` | The editor's skill cycle is 0..=3 plus 4 = all levels, mapping to the same `lotag` thresholds 1..4. |
+| What we write | `crates/mapgen/src/populate.rs` `enemy_sprite` | `lotag = min_difficulty.min(4)`. The catalog's `min_difficulty` 1..=5 is generator skill threshold; 5 is capped at 4 so it still appears at the hardest stock skill. If a CON defines a fifth skill, this mapping can be revisited. Recorded in `docs/decisions.md`. |
+
+### Enemy sprite initialization
+
+| What | Source | Value / behavior |
+|---|---|---|
+| Enemy cases | `game.cpp` `A_Spawn` lines 2033, 2036, 2037 (LIZTROOP, PIGCOP, LIZMAN) | These are the normal enemies in the shipped catalog. |
+| Normal enemy repeat/clipdist | `game.cpp` lines 2084–2090: non-boss, non-SHARK branch sets `xrepeat = yrepeat = 40; clipdist = 80` | Map files store `xrepeat = yrepeat = 40`, `clipdist = 80`. Bosses set 80/164 or 40/80 (lines 2065–2082); SHARK sets 60/40 (lines 2091–2094) at runtime anyway. |
+| Enemy blocking bits | `game.cpp` line 2121: `pSprite->cstat |= 257`; `buildtypes.h` lines 113 and 120: `CSTAT_SPRITE_BLOCK = 1`, `CSTAT_SPRITE_BLOCK_HITSCAN = 1 << 8` | Writing `cstat = 257` (bits 0 and 8) matches the runtime result and the map field. |
+| Enemy z / falling | `game.cpp` line 1470 clears `actor[newSprite]` (`floorzoffset = 0`); line 1483 copies `sector[sectnum].floorz`; line 2111 calls `A_Fall`. `gameexec.cpp` `A_Fall` lines 553–592 sets `z = floorz - AC_FZOFFSET`; `actors.h` line 37 defines `AC_FZOFFSET(t) = ((actor[t].floorzoffset + 1) << 8)` | A map sprite placed at `z = floor_z` settles one editor pixel above the floor at runtime (256 stored units). `z = floor_z` is inside the sector span and allowed by the validator (SPEC.md section 4). |
+| Enemy palette | `game.cpp` lines 2045–2058 sets `pal = 22` for pal-0 LIZTROOP family, shuffled at runtime | Map files keep `pal = 0`, the editor default; runtime chooses the palette. |
+| Runtime statnum | `game.cpp` line 2135 moves a visible map enemy to `STAT_ZOMBIEACTOR`; `actors.h` line 51 | Map file stores `statnum = 0` (`STAT_DEFAULT`), like the exit button. |
+| Other file fields | `build.cpp` `insert_sprite_common` lines 2399–2420 | `shade = 0`, `pal = 0`, `ang = 1536`, `owner = -1`, `lotag` = skill threshold above, `hitag = 0`, `extra = -1`, `blend = 0`, `xoffset = yoffset = 0`, velocities 0. `A_Spawn` overwrites `owner` and statnum at runtime (lines 1481, 2135). |
+
+### Pickup sprite initialization
+
+| What | Source | Value / behavior |
+|---|---|---|
+| Pickup cases | `game.cpp` lines 2217–2301 (weapons, ammo, health, armor, powerups, `ACCESSCARD`) | All pickup kinds share the `ACCESSCARD__` tail branch. |
+| Map-file spawn branch | `game.cpp` lines 2257–2261: when `spriteNum < 0`, `owner = newSprite; cstat = 0` | Map pickup `cstat` is 0. |
+| Skill filter | `game.cpp` line 2263 tests `lotag > ud.player_skill` | Pickups are written with `lotag = 0`; catalog pickups are not skill-gated. |
+| Repeat | `game.cpp` lines 2285–2287: AMMO is 16, every other pickup here is 32 | Map pickups store `xrepeat = yrepeat = 32` (generic schema; AMMO would be overridden to 16 at spawn anyway). |
+| Shade | `game.cpp` line 2290: `pSprite->shade = -17` | Map pickup `shade = -17`. |
+| Statnum / floor | `game.cpp` lines 2296–2299: map pickups go to `STAT_ZOMBIEACTOR` and call `A_Fall`; `actors.h` line 51; `A_Fall` as above | Map file stores `statnum = 0` and `z = floor_z`; the engine settles it 1 pixel above the floor. |
+| Other file fields | `insert_sprite_common` lines 2399–2420 | `pal = 0`, `clipdist = 32`, `ang = 1536`, `owner = -1`, `hitag = 0`, `extra = -1`, `blend = 0`. Keys (`kind = "key"`) are not placed until milestone 8. |
+
+### Decor initialization and blocking bits
+
+| What | Source | Value / behavior |
+|---|---|---|
+| TREE1 (shipped blocking decor) | `game.cpp` `A_Spawn` lines 2306–2314: `pSprite->cstat = 257; sprite[newSprite].extra = 1; changespritestat(..., STAT_STANDABLE)` | Blocking decor gets `cstat = 257` = `CSTAT_SPRITE_BLOCK` (bit 0) | `CSTAT_SPRITE_BLOCK_HITSCAN` (bit 8 = 256) from `buildtypes.h` lines 113 and 120. |
+| Non-blocking decor | `build.cpp` line 90 `defaultspritecstat = 0` and line 2408 `sprite[i].cstat = defaultspritecstat`; `A_Spawn` does not set cstat for every decor branch | Catalog `blocking = false` is written as `cstat = 0`. Some engine decor cases do set `cstat = 257` at spawn (for example barrels fall through to the EGG case at lines 2374–2386); catalog `blocking` is a reviewed data flag, not an engine fact derived here. |
+| TREE1 repeat/clipdist/shade | `A_Spawn` lines 2306–2314 do not change them | `insert_sprite_common` defaults apply: `xrepeat = yrepeat = 64`, `clipdist = 32`, `shade = 0`, `pal = 0`, `ang = 1536`, `owner = -1`, `lotag = hitag = 0`, `extra = -1`, `statnum = 0`. `A_Spawn` sets `extra = 1` and `STAT_STANDABLE` at runtime. |
+| Decor z | `A_Spawn` TREE1 branch does not call `A_Fall` | Map `z = floor_z` stays on the floor; validator allows floor-level sprites. |
+| Map statnum semantics | `game.cpp` line 1470 etc.; `premap.cpp` lines 1278–1291 spawn loop only looks at `statnum < MAXSTATUS` | Written `statnum = 0`. |
+
+### Limits
+
+| What | Source | Conclusion |
+|---|---|---|
+| Classic v7 limits | `source/build/include/build.h` lines 52–54: `MAXSECTORSV7 1024`, `MAXWALLSV7 8192`, `MAXSPRITESV7 4096`; line 98: `MAXSTATUS 1024` | `MAX_SPRITES` is the hard map sprite cap; `MAXSTATUS` bounds the statnum value (`statnum < MAXSTATUS`, or the sprite is not spawned). |
+| Map save version check | `source/build/src/engine.cpp` line 11650: returns 8 (new format) when `Numsprites > MAXSPRITESV7`; loader rejects counts `>= MAX + 1` (around lines 11192, 11232, 11269, recorded in milestone 1) | Population stops before adding a 4097th sprite; the exit already occupies one slot. |
+| Illegal sprite fields on load | `engine.cpp` `check_sprite` lines 11071–11101 removes sprites with `statnum >= MAXSTATUS`, `picnum >= MAXTILES`, and repairs/removes an illegal `sectnum` | Validator checks picnum/statnum/sectnum for every sprite. |
+| Runtime spawn cap | `game.cpp` `A_InsertSprite` lines 1362–1368: if `insertsprite` returns `>= MAXSPRITES`, logs "Too many sprites spawned." and `fatal_exit` | Do not exceed `MAX_SPRITES`. |
+| No separate per-level actor count cap found | A search of `vendor-ref/eduke32/source/duke3d/src` and `source/build` for actor limits found `max_actors_killed` only as a status counter (`player.h`, incremented in `game.cpp` lines 2124/2188/3546, displayed in `screens.cpp`), not a spawn cap; `MAXSTATUS` is the status-list count, not a per-map sprite count | Placement uses the `MAX_SPRITES` cap and writes `statnum = 0`. The conservative per-room budgets in `rooms.toml` / defaults are the practical population budget. |

@@ -1,6 +1,6 @@
 # duke3d_proc_mapper
 
-A Rust library and CLI that writes Build **version 7** `.map` files for Duke Nukem 3D (Mapster32 / EDuke32). Milestone 1 is the map reader/writer and one hand-built room. Milestone 2 is two rooms joined by a corridor with reciprocal portals. Milestone 3 is a seeded BSP layout: rectangular rooms, a spanning tree of corridors, and optional extra loops. Milestone 4 adds the level exit: generated maps include a header player start and a nuke-button sprite in the farthest room. Milestone 5 loads a catalog (textures, enemies, pickups, decor) and validates it. Milestone 6 drafts a catalog from `names.h` (`init-catalog`). The default generate path still uses the verified fixture and does not read `catalogs/`.
+A Rust library and CLI that writes Build **version 7** `.map` files for Duke Nukem 3D (Mapster32 / EDuke32). Milestone 1 is the map reader/writer and one hand-built room. Milestone 2 is two rooms joined by a corridor with reciprocal portals. Milestone 3 is a seeded BSP layout: rectangular rooms, a spanning tree of corridors, and optional extra loops. Milestone 4 adds the level exit: generated maps include a header player start and a nuke-button sprite in the farthest room. Milestone 5 loads a catalog (textures, enemies, pickups, decor) and validates it. Milestone 6 drafts a catalog from `names.h` (`init-catalog`). Milestone 7 places catalog-driven enemies, pickups, and decor when `--catalog` is used, with difficulty scaling. The default generate path without `--catalog` still uses the verified fixture and does not read `catalogs/`.
 
 The design is in [SPEC.md](SPEC.md). Agent rules are in [AGENTS.md](AGENTS.md).
 
@@ -55,25 +55,29 @@ cargo run -p cli -- generate --seed 1 --rooms 10 --loops 2 --out out/test.map
 
 `--seed` is optional. If you omit it, the program draws one `u64` from OS entropy, prints `seed: ...`, and uses that for every later choice. The same seed and params write the same bytes.
 
-`--rooms` is required. `--loops` is a count of extra corridors after the spanning tree (default 0), not a fraction. `--room-size` is `<min>-<max>` in tiles (default `6-10`; the minimum cannot be below 4). `--difficulty` is accepted and does not change the map yet. Player 1's start is the header, in the top-left room, not an `APLAYER` sprite. The exit is a nuke button in the room farthest from that start.
+`--rooms` is required. `--loops` is a count of extra corridors after the spanning tree (default 0), not a fraction. `--room-size` is `<min>-<max>` in tiles (default `6-10`; the minimum cannot be below 4). `--difficulty` is 1–5 (default 3); without `--catalog` it is accepted but cannot change the fixture map. Player 1's start is the header, in the top-left room, not an `APLAYER` sprite. The exit is a nuke button in the room farthest from that start.
 
-If you omit `--catalog`, the map uses the verified fixture tiles (`BRICK` 626, nuke button 142) and does not read `catalogs/`. That is the default, so the commands above stay byte-identical. SPEC.md lists `catalogs/` as the default directory; this milestone keeps the fixture unless you pass `--catalog`. See [docs/decisions.md](docs/decisions.md).
+If you omit `--catalog`, the map uses the verified fixture tiles (`BRICK` 626, nuke button 142), does not read `catalogs/`, and places no catalog sprites. That is the default, so the commands above stay byte-identical. SPEC.md lists `catalogs/` as the default directory; this project keeps the fixture unless you pass `--catalog`. See [docs/decisions.md](docs/decisions.md).
 
-## Validate a catalog
+## Populate a map from a catalog
 
 ```sh
-cargo run -p cli -- generate --seed 1 --rooms 10 --catalog catalogs/ --out out/test.map
+cargo run -p cli -- generate --seed 1 --rooms 10 --difficulty 3 --catalog catalogs/ --out out/test.map
+cargo run -p cli -- generate --seed 1 --rooms 10 --difficulty 5 --catalog catalogs/ --enemies 0.8 --items 0.5 --decor 0.4 --out out/test.map
 ```
 
-That loads `catalogs/` in strict mode, prints any `reviewed = false` warnings to stderr, and still writes the fixture map. Catalog textures are not applied yet (milestone 8), and enemies, pickups, and decor are not placed (milestone 7). The hand-written catalog is strict-valid and unreviewed, so:
+With `--catalog`, the loader runs in strict mode, prints any `reviewed = false` warnings to stderr, and places enemies, pickups, and decor from the catalog. The exit stays sprite 0. Same seed + params + catalog = byte-identical `.map`.
 
-- `--strict-catalog` fails until a human sets `reviewed = true`.
-- `--shareware` fails until entries are marked `shareware = true`. `"unknown"` is not enough.
-- `--theme fixture` selects that theme for the check. It does not retexture the map.
+- `--difficulty <1-5>` (default 3) scales enemy count/tier, enemy eligibility, and ammo/health scarcity.
+- `--enemies <0.0-1.0>` overrides the enemy density implied by difficulty. `--items <0.0-1.0>` and `--decor <0.0-1.0>` set pickup and decor density; `0.0` suppresses that category. Out-of-range values fail with a clear error.
+- `--enemies`, `--items`, and `--decor` require `--catalog`; without a catalog there are no catalog sprites to scale.
+- Room types are assigned deterministically from the seed (`start` and `exit` fixed, the rest drawn from monster den / treasure / trap / empty; corridors are `corridor`). The start room has no enemies by default and every sprite is kept clear of the start, the nuke button, walls, and doorways.
+- Enemies get `lotag = min(min_difficulty, 4)` so Duke's `lotag > ud.player_skill` check hides them below that skill. Keys (`kind = "key"`) are not placed until milestone 8.
+- `--theme <name>` filters decor to that theme's `decor_groups` when non-empty. Catalog textures are still not applied to geometry (milestone 8).
 - `--names-h path/to/names.h` resolves sprite names from that file. If omitted, `catalogs/names.resolved.toml` is used.
 - `unclassified.toml`, if present, is ignored.
 
-`--theme`, `--shareware`, `--strict-catalog`, and `--names-h` require `--catalog`.
+The hand-written catalog is strict-valid and unreviewed, so `--strict-catalog` fails until a human sets `reviewed = true`, and `--shareware` fails until entries are marked `shareware = true` (`"unknown"` is not enough). `--theme`, `--shareware`, `--strict-catalog`, and `--names-h` require `--catalog`.
 
 ## Draft a catalog
 
