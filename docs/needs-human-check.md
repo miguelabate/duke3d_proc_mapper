@@ -322,3 +322,13 @@ Checklist:
 - [ ] TREE1 decor has `cstat` 257 (`blocking = true` in the catalog); a non-blocking decor entry would have `cstat` 0.
 - [ ] Press `'` then `D` in Mapster32 to cycle the actor skill display and confirm the `lotag` thresholds count actors per skill.
 - [ ] Characters and objects look like what their catalog names claim (the shipped entries are still drafts; see the milestone 5/6 review checklists).
+
+## Milestone 8: ceiling height and decor fit (playtest additions)
+
+Added from the milestone 7 playtest (where `64 << 8` ceilings felt cramped and
+tall `TREE1` decor clipped into the ceiling). Verify these in EDuke32 and
+Mapster32 once milestone 8 lands:
+
+- [ ] Rooms feel comfortably tall at the new `128 << 8` default height (and varied-height rooms/corridors never feel cramped or drop below `80 << 8` clearance).
+- [ ] No tall decor sprite (such as `TREE1`) pokes into or gets clipped by a room or corridor ceiling.
+- [ ] Lower-ceilinged sectors only receive decor that fits with headroom, or skip tall decor cleanly rather than clipping or distorting sprite scale.
