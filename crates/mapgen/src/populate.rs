@@ -375,9 +375,7 @@ pub(crate) fn populate(
     let max_distance = distances.iter().copied().max().unwrap_or(0);
     let neighbors = area_neighbors(areas);
     let allowed_groups: Option<&[String]> = catalog
-        .selected_theme
-        .as_deref()
-        .and_then(|name| catalog.theme(name))
+        .effective_theme()
         .map(|theme| theme.decor_groups.as_slice())
         .filter(|groups| !groups.is_empty());
 

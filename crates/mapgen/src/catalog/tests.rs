@@ -199,6 +199,7 @@ fn strict_catalog_resolves_names_and_keeps_file_order() {
         (0, 0)
     );
     assert!(catalog.selected_theme.is_none());
+    assert_eq!(catalog.effective_theme().unwrap().name, "fixture");
 }
 
 #[test]
@@ -514,6 +515,7 @@ fn theme_flag_selects_or_rejects() {
     options.theme = Some("fixture");
     let catalog = load_texts(&texts, &options).expect("known theme");
     assert_eq!(catalog.selected_theme.as_deref(), Some("fixture"));
+    assert_eq!(catalog.effective_theme().unwrap().name, "fixture");
 
     options.theme = Some("dungeon");
     let err = load_texts(&texts, &options).expect_err("unknown theme");

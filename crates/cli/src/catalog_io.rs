@@ -96,11 +96,11 @@ pub fn load_for_generate(request: &CatalogRequest) -> Result<Catalog> {
         eprintln!("warning: {warning}");
     }
     let theme = catalog
-        .selected_theme
-        .as_deref()
-        .unwrap_or("(none selected)");
+        .effective_theme()
+        .map(|theme| theme.name.as_str())
+        .unwrap_or("(none)");
     eprintln!(
-        "catalog: loaded {} theme(s), {} enemies, {} pickups, {} decor from {} (theme {theme}; textures are not applied to the map in this milestone; enemies, pickups, and decor are placed)",
+        "catalog: loaded {} theme(s), {} enemies, {} pickups, {} decor from {} (theme {theme}; applying theme textures and lighting and placing sprites)",
         catalog.themes.len(),
         catalog.enemies.len(),
         catalog.pickups.len(),

@@ -40,7 +40,7 @@ use rand::Rng;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-use crate::catalog::Catalog;
+use crate::catalog::{Catalog, DoorTile, Shareware, SurfaceTile, Theme};
 use crate::exit;
 use crate::fixture::BRICK;
 use crate::mapfile::{
@@ -1253,7 +1253,7 @@ fn emit_map(
         (1, 0),
     )
     .map_err(|err| GenerateError::Internal(err.to_string()))?;
-    let sectors = ranges
+    let mut sectors: Vec<Sector> = ranges
         .iter()
         .zip(sector_floors.iter())
         .map(|(range, &(floor_pixels, clearance_pixels))| {
@@ -1262,6 +1262,18 @@ fn emit_map(
             editor_sector(range, ceiling_z, floor_z)
         })
         .collect();
+    let mut walls = walls;
+
+    // Resolve the theme: `--theme` selection, else the catalog's first theme,
+    // else the verified BRICK fixture. The same RNG draw sequence runs for
+    // every theme (including the one-tile fixture), so a fixture-equivalent
+    // theme does not perturb geometry.
+    let fixture = fixture_theme();
+    let style = match catalog {
+        Some(catalog) => catalog.effective_theme().unwrap_or(&fixture),
+        None => &fixture,
+    };
+    apply_theme(style, &mut walls, &mut sectors, &ranges, rng)?;
 
     // Population draws only when a catalog was supplied. Heights are stored
     // per area so each sprite sits on its own sector's floor.
@@ -1304,6 +1316,128 @@ fn emit_map(
         walls,
         sprites,
     })
+}
+
+/// Verified fixture used when no catalog is supplied (or its themes list is
+/// empty): `BRICK` (626) on every surface, shade 0, door tile `BRICK`.
+fn fixture_theme() -> Theme {
+    let surface = || SurfaceTile {
+        picnum: BRICK,
+        note: "BRICK fixture".to_string(),
+        weight: 1.0,
+    };
+    Theme {
+        name: "fixture".to_string(),
+        wall_tiles: vec![surface()],
+        floor_tiles: vec![surface()],
+        ceiling_tiles: vec![surface()],
+        door_tile: Some(DoorTile {
+            picnum: BRICK,
+            note: "BRICK fixture door".to_string(),
+        }),
+        shade_range: (0, 0),
+        decor_groups: Vec::new(),
+        shareware: Shareware::Unknown,
+        reviewed: false,
+        source: None,
+    }
+}
+
+/// Apply theme textures, per-sector shade variation, and a modest visibility
+/// value deterministically with `rng`.
+///
+/// Every sector makes the same five draws (floor tile, ceiling tile, wall
+/// tile, shade, visibility), regardless of how many candidate tiles the theme
+/// lists, so the RNG stream stays predictable. Shade comes from the theme's
+/// ordered `shade_range`. Visibility is drawn from 0..=16: 0 means the engine
+/// uses global visibility (`engine.cpp` around line 2817), and small non-zero
+/// values slightly scale `globvis` for ambience. Generator policy; see
+/// `docs/decisions.md`.
+fn apply_theme(
+    theme: &Theme,
+    walls: &mut [Wall],
+    sectors: &mut [Sector],
+    ranges: &[SectorRange],
+    rng: &mut ChaCha8Rng,
+) -> Result<(), GenerateError> {
+    if theme.wall_tiles.is_empty() || theme.floor_tiles.is_empty() || theme.ceiling_tiles.is_empty()
+    {
+        return Err(GenerateError::Internal(
+            "a theme applied to geometry needs wall, floor, and ceiling tiles".to_string(),
+        ));
+    }
+    let door_tile = theme
+        .door_tile
+        .as_ref()
+        .map(|tile| tile.picnum)
+        .unwrap_or(BRICK);
+    let (shade_min, shade_max) = theme.shade_range;
+    if shade_min > shade_max {
+        return Err(GenerateError::Internal(
+            "theme shade_range is not ordered".to_string(),
+        ));
+    }
+    for (index, sector) in sectors.iter_mut().enumerate() {
+        let floor = choose_surface(rng, &theme.floor_tiles)?;
+        let ceiling = choose_surface(rng, &theme.ceiling_tiles)?;
+        let wall_tile = choose_surface(rng, &theme.wall_tiles)?;
+        let shade = rng.gen_range(i32::from(shade_min)..=i32::from(shade_max)) as i8;
+        let visibility = rng.gen_range(0u8..=SECTOR_VISIBILITY_MAX);
+        sector.floor_picnum = floor;
+        sector.ceiling_picnum = ceiling;
+        sector.floor_shade = shade;
+        sector.ceiling_shade = shade;
+        sector.floor_pal = 0;
+        sector.ceiling_pal = 0;
+        sector.visibility = visibility;
+        let range = ranges.get(index).ok_or_else(|| {
+            GenerateError::Internal("sector range missing during theme apply".to_string())
+        })?;
+        let start = range.wallptr as usize;
+        let end = start + range.wallnum as usize;
+        for wall in &mut walls[start..end] {
+            wall.picnum = wall_tile;
+            wall.shade = shade;
+            wall.pal = 0;
+            // Keep the masked-wall texture unused (cstat bit 4 is clear).
+            wall.overpicnum = PicNum::new(0);
+        }
+    }
+    // Door sectors are added before this runs in the final layout; when they
+    // exist, portal walls touching a door get the theme's door_tile. Keeping
+    // `door_tile` computed here avoids an unused warning until then.
+    let _ = door_tile;
+    Ok(())
+}
+
+/// Maximum value drawn for sector visibility. 0 = engine global visibility;
+/// small positive values (1..=16) are a gentle ambience range.
+const SECTOR_VISIBILITY_MAX: u8 = 16;
+
+fn choose_surface(rng: &mut ChaCha8Rng, tiles: &[SurfaceTile]) -> Result<PicNum, GenerateError> {
+    let total: f64 = tiles
+        .iter()
+        .filter(|tile| tile.weight.is_finite() && tile.weight > 0.0)
+        .map(|tile| tile.weight)
+        .sum();
+    if !total.is_finite() || total <= 0.0 {
+        return Err(GenerateError::Internal(
+            "theme tile list has no positive weight".to_string(),
+        ));
+    }
+    let mut draw = rng.gen_range(0.0..total);
+    let mut last = None;
+    for tile in tiles {
+        if !tile.weight.is_finite() || tile.weight <= 0.0 {
+            continue;
+        }
+        last = Some(tile.picnum);
+        if draw < tile.weight {
+            return Ok(tile.picnum);
+        }
+        draw -= tile.weight;
+    }
+    last.ok_or_else(|| GenerateError::Internal("theme tile selection failed".to_string()))
 }
 
 /// Convert the private layout rectangles into the neutral geometry the

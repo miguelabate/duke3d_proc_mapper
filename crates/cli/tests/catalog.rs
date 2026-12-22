@@ -1,4 +1,4 @@
-//! `generate --catalog` validates a catalog and still writes the fixture map.
+//! `generate --catalog` validates a catalog, applies its theme, and populates.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -40,8 +40,12 @@ fn generate_with_the_shipped_catalog_populates_the_map() {
         "unreviewed entries should warn: {stderr}"
     );
     assert!(
-        stderr.contains("not applied"),
-        "the note that textures are not applied should be printed: {stderr}"
+        stderr.contains("applying theme textures"),
+        "the theme-application summary should be printed: {stderr}"
+    );
+    assert!(
+        stderr.contains("tile_height"),
+        "decor without tile_height should be warned about: {stderr}"
     );
     let written = std::fs::read(&out).expect("read generated map");
     let map = mapgen::Map::read_bytes(&written).expect("generated map parses");

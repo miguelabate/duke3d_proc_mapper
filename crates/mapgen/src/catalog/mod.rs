@@ -567,6 +567,18 @@ impl Catalog {
     pub fn theme(&self, name: &str) -> Option<&Theme> {
         self.themes.iter().find(|theme| theme.name == name)
     }
+
+    /// Theme used by generation when a catalog is supplied.
+    ///
+    /// `--theme` sets `selected_theme`; when it is omitted, the catalog's
+    /// first theme (file order) is the default. This rule is recorded in
+    /// `docs/decisions.md`.
+    pub fn effective_theme(&self) -> Option<&Theme> {
+        self.selected_theme
+            .as_deref()
+            .and_then(|name| self.theme(name))
+            .or_else(|| self.themes.first())
+    }
 }
 
 /// Conservative room budgets used when `rooms.toml` is absent or omits a type.
