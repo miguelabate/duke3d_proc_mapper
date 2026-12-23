@@ -48,8 +48,8 @@ use crate::fixture::{
     ACCESSSWITCH, ACTIVATORLOCKED, BRICK, DOORTILE1, ST_CEILING_DOOR, ST_SECRET_ROOM,
 };
 use crate::mapfile::{
-    Map, PlayerStart, Sector, Sprite, Wall, CSTAT_WALL_BLOCK, CSTAT_WALL_BLOCK_HITSCAN, EXTRA_NONE,
-    MAP_VERSION,
+    Map, PlayerStart, Sector, Sprite, Wall, CSTAT_SPRITE_ALIGNMENT_WALL, CSTAT_SPRITE_ONE_SIDED,
+    CSTAT_WALL_BLOCK, CSTAT_WALL_BLOCK_HITSCAN, EXTRA_NONE, MAP_VERSION,
 };
 use crate::params::{GenerateError, GenerateParams};
 use crate::populate::{self, Area, BuildRect, Portal};
@@ -546,7 +546,7 @@ fn carve_door(
     let corridor_index = candidate.corridor_index;
     let room_count = layout.rooms.len();
 
-    let (opening, old_rect, floor_pixels, approach_sector) = {
+    let (opening, old_rect, floor_pixels, approach_sector, approach_floor_pixels) = {
         let corridor = layout.corridors.get(corridor_index).ok_or_else(|| {
             GenerateError::Internal("door candidate corridor index is out of range".to_string())
         })?;
@@ -562,18 +562,31 @@ fn carve_door(
             .rooms
             .get(candidate.room)
             .map_or(DEFAULT_HALF_HEIGHT_PIXELS, |room| room.floor_pixels);
-        let approach_sector = if start_component
+        let corridor_floor_pixels = corridor.floor_pixels;
+        let (approach_sector, approach_floor_pixels) = if start_component
             .get(candidate.room)
             .copied()
             .unwrap_or(false)
         {
-            room_sector(layout.start, room_count, candidate.room)
+            (
+                room_sector(layout.start, room_count, candidate.room),
+                floor_pixels,
+            )
         } else {
-            i16::try_from(room_count + corridor_index).map_err(|_| {
-                GenerateError::Internal("too many sectors for an i16 index".to_string())
-            })?
+            (
+                i16::try_from(room_count + corridor_index).map_err(|_| {
+                    GenerateError::Internal("too many sectors for an i16 index".to_string())
+                })?,
+                corridor_floor_pixels,
+            )
         };
-        (opening, corridor.rect, floor_pixels, approach_sector)
+        (
+            opening,
+            corridor.rect,
+            floor_pixels,
+            approach_sector,
+            approach_floor_pixels,
+        )
     };
 
     let (slice, new_rect) = match side {
@@ -670,6 +683,7 @@ fn carve_door(
         color,
         tag,
         approach_sector,
+        approach_floor_pixels,
     });
     layout.doors.push(Door {
         rect: slice,
@@ -1829,7 +1843,7 @@ fn emit_map(
     // Wire locked doors: one invisible ACTIVATORLOCKED sprite inside each
     // locked door sector, plus an ACCESSSWITCH wall on the approach side.
     let door_sprites =
-        place_door_wiring(layout, &mut walls, &ranges, door_sector_start, &exit_sprite)?;
+        place_door_wiring(layout, &walls, &ranges, door_sector_start, &exit_sprite)?;
 
     // Population draws only when a catalog was supplied. Heights are stored
     // per area so each sprite sits on its own sector's floor.
@@ -1990,12 +2004,21 @@ fn apply_theme(
 /// Add the locked-door companion wiring:
 /// - `ACTIVATORLOCKED` (picnum 4, lotag = tag) inside each locked door sector;
 ///   `A_Spawn` ORs 16384 into that sector's lotag at level start.
-/// - an `ACCESSSWITCH` (picnum 130) solid wall in the start-side approach
-///   sector, with `pal` matching the key color and `lotag` = tag. Using it
-///   with the matching card toggles the activator's lock bit.
+/// - one `ACCESSSWITCH` wall-aligned sprite (picnum 130) 1 Build unit in
+///   front of a solid wall in the start-side approach sector, with `pal`
+///   matching the key color, `lotag` = tag, and `cstat` 80 (wall-aligned,
+///   one-sided). Using it with the matching card toggles the activator's lock
+///   bit.
+///
+/// Earlier builds painted picnum 130 onto the whole wall, which repeated the
+/// switch texture across the entire segment; shipping maps overwhelmingly use
+/// a sprite (69 access-switch sprites vs. 3 walls in the local DUKE3D maps)
+/// and `P_ActivateSwitch` accepts `SWITCH_SPRITE` (`sector.cpp` 1276-1291).
+/// The sprite geometry mirrors the verified nuke-button wall mount: midpoint
+/// nudged 1 unit along the inward normal (`docs/verify.md`).
 fn place_door_wiring(
     layout: &Layout,
-    walls: &mut [Wall],
+    walls: &[Wall],
     ranges: &[SectorRange],
     door_sector_start: usize,
     exit_sprite: &Sprite,
@@ -2083,15 +2106,62 @@ fn place_door_wiring(
                 "no solid wall for locked door switch in sector {approach}"
             )));
         };
-        let switch = &mut walls[wall_index];
-        switch.picnum = ACCESSSWITCH;
-        switch.pal = lock.color.palette();
-        switch.lotag = lock.tag;
-        switch.hitag = 0;
-        switch.overpicnum = PicNum::new(0);
+        let wall = &walls[wall_index];
+        let next = wall.point2 as usize;
+        let dx = walls[next].x.get() - wall.x.get();
+        let dy = walls[next].y.get() - wall.y.get();
+        let (nx, ny, angle) = exit::inward_normal(dx, dy).ok_or_else(|| {
+            GenerateError::Internal(format!(
+                "door switch wall {wall_index} is not axis-aligned"
+            ))
+        })?;
+        let mid_x = wall.x.get() + dx / 2;
+        let mid_y = wall.y.get() + dy / 2;
+        let mount_x = mid_x + nx * exit::EXIT_WALL_INSET;
+        let mount_y = mid_y + ny * exit::EXIT_WALL_INSET;
+        // Tile 130 is 64x32 ART pixels. With the editor repeat 64 that is a
+        // 64x32 editor-pixel switch. Sitting its bottom 16 px above the floor
+        // makes it span 16..48 px above the floor, covering the standing eye
+        // ray (40 px) and the two shifted `neartag` rays (+8 and +16 px).
+        sprites.push(Sprite {
+            x: BuildXy::new(mount_x),
+            y: BuildXy::new(mount_y),
+            z: ScaledZ::from_pixels(
+                lock.approach_floor_pixels - DOOR_SWITCH_ABOVE_FLOOR_PIXELS,
+            ),
+            cstat: CSTAT_SPRITE_ALIGNMENT_WALL | CSTAT_SPRITE_ONE_SIDED,
+            picnum: ACCESSSWITCH,
+            shade: 0,
+            pal: lock.color.palette(),
+            clipdist: 32,
+            blend: 0,
+            xrepeat: DOOR_SWITCH_REPEAT,
+            yrepeat: DOOR_SWITCH_REPEAT,
+            xoffset: 0,
+            yoffset: 0,
+            sectnum: lock.approach_sector,
+            statnum: 0,
+            ang: angle,
+            owner: -1,
+            xvel: 0,
+            yvel: 0,
+            zvel: 0,
+            lotag: lock.tag,
+            hitag: 0,
+            extra: EXTRA_NONE,
+        });
     }
     Ok(sprites)
 }
+
+/// Editor repeat for the one-piece access-switch wall sprite.
+const DOOR_SWITCH_REPEAT: u8 = 64;
+
+/// Bottom of the access-switch sprite above the approach floor, in editor
+/// pixels. With the 32-pixel-tall `ACCESSSWITCH` tile at repeat 64 the sprite
+/// covers the standing use rays (`floorzoffset` 40 px plus the 8/16 px
+/// `neartag` offsets).
+const DOOR_SWITCH_ABOVE_FLOOR_PIXELS: i32 = 16;
 
 fn rect_center_axis(origin_tiles: i32, size_tiles: i32) -> Result<i32, GenerateError> {
     let value = (i64::from(origin_tiles) * 2 + i64::from(size_tiles)) * (TILE_XY as i64 / 2);
@@ -2723,6 +2793,8 @@ struct DoorLockInfo {
     color: KeyColor,
     tag: i16,
     approach_sector: i16,
+    /// Floor elevation of `approach_sector`, used to place the switch sprite.
+    approach_floor_pixels: i32,
 }
 
 #[derive(Clone)]

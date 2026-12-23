@@ -211,10 +211,10 @@ fn keys_locks_secrets_and_theme_validate_across_seeds_and_difficulties() {
                 "locked door has an ACTIVATORLOCKED companion"
             );
             assert!(
-                map.walls
-                    .iter()
-                    .any(|wall| wall.picnum.get() == 130 && wall.pal == 0),
-                "locked door has an ACCESSSWITCH wall (130) with blue pal"
+                map.sprites.iter().any(|sprite| sprite.picnum.get() == 130
+                    && sprite.pal == 0
+                    && sprite.lotag != 0),
+                "locked door has an ACCESSSWITCH sprite (130) with blue pal"
             );
             assert_eq!(
                 map.sectors
@@ -267,10 +267,10 @@ fn multiple_key_colors_place_matching_keys_and_locked_switch_palettes() {
         .collect();
     assert_eq!(key_pals, [0, 21, 23].into_iter().collect());
     let switch_pals: std::collections::BTreeSet<u8> = map
-        .walls
+        .sprites
         .iter()
-        .filter(|wall| wall.picnum.get() == 130)
-        .map(|wall| wall.pal)
+        .filter(|sprite| sprite.picnum.get() == 130)
+        .map(|sprite| sprite.pal)
         .collect();
     assert_eq!(switch_pals, [0, 21, 23].into_iter().collect());
     assert_eq!(
@@ -448,4 +448,65 @@ fn theme_door_tile_equal_to_the_only_wall_tile_falls_back_to_the_stock_door_tile
     });
     let map = generate_with_catalog(&params(1, 3), &catalog).unwrap();
     assert_door_tile_distinct(&map, 152, 626);
+}
+
+#[test]
+fn each_lock_has_exactly_one_switch_sized_wall_sprite_and_no_switch_wall() {
+    let catalog = shipped_catalog();
+    for seed in 0..12u64 {
+        for difficulty in [1u8, 3, 5] {
+            let params = GenerateParams::try_new_with_population(
+                seed, 10, 2, 6, 10, difficulty, None, None, None,
+            )
+            .unwrap()
+            .with_features(true, 1);
+            let map = generate_with_catalog(&params, &catalog).unwrap_or_else(|err| {
+                panic!("seed {seed} d{difficulty}: {err}")
+            });
+            // The lock must not be painted onto a wall (that tiled the switch
+            // texture along the whole wall segment in the M8 playtest).
+            assert!(
+                map.walls.iter().all(|wall| wall.picnum.get() != 130),
+                "ACCESSSWITCH must not be a wall texture"
+            );
+            let activators: Vec<&mapgen::mapfile::Sprite> = map
+                .sprites
+                .iter()
+                .filter(|sprite| sprite.picnum.get() == 4)
+                .collect();
+            assert!(!activators.is_empty(), "lock has its ACTIVATORLOCKED");
+            let switches: Vec<&mapgen::mapfile::Sprite> = map
+                .sprites
+                .iter()
+                .filter(|sprite| sprite.picnum.get() == 130)
+                .collect();
+            assert_eq!(
+                switches.len(),
+                activators.len(),
+                "one switch per locked door"
+            );
+            for activator in &activators {
+                let matches: Vec<_> = switches
+                    .iter()
+                    .filter(|switch| switch.lotag == activator.lotag)
+                    .collect();
+                assert_eq!(
+                    matches.len(),
+                    1,
+                    "lock tag {} has exactly one matching switch",
+                    activator.lotag
+                );
+                let switch = matches[0];
+                assert_eq!(switch.cstat, 80, "wall-aligned and one-sided");
+                assert_eq!((switch.xrepeat, switch.yrepeat), (64, 64));
+                assert!(switch.xrepeat > 0 && switch.xrepeat <= 64);
+                assert!(switch.yrepeat > 0 && switch.yrepeat <= 64);
+                assert_eq!(switch.xoffset, 0);
+                assert_eq!(switch.yoffset, 0);
+                assert_eq!(switch.statnum, 0);
+                assert_eq!(switch.clipdist, 32);
+                assert!(switch.ang >= 0 && switch.ang < 2048);
+            }
+        }
+    }
 }

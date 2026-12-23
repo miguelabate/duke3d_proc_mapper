@@ -260,9 +260,13 @@ fn theme_keys_secrets_are_deterministic_and_validated_across_seeds() {
             .any(|s| s.picnum.get() == 60 && s.pal == 0));
         assert!(map.sprites.iter().any(|s| s.picnum.get() == 4));
         assert!(map
-            .walls
+            .sprites
             .iter()
-            .any(|w| w.picnum.get() == 130 && w.pal == 0 && w.lotag != 0));
+            .any(|s| s.picnum.get() == 130 && s.pal == 0 && s.lotag != 0));
+        assert!(
+            map.walls.iter().all(|w| w.picnum.get() != 130),
+            "lock switch is one sprite, not a wall texture"
+        );
     }
 }
 
