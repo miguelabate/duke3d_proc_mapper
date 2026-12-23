@@ -44,7 +44,9 @@ use crate::catalog::{
     Catalog, DoorTile, KeyColor, PickupKind, RoomType, Shareware, SurfaceTile, Theme,
 };
 use crate::exit;
-use crate::fixture::{ACCESSSWITCH, ACTIVATORLOCKED, BRICK, ST_CEILING_DOOR, ST_SECRET_ROOM};
+use crate::fixture::{
+    ACCESSSWITCH, ACTIVATORLOCKED, BRICK, DOORTILE1, ST_CEILING_DOOR, ST_SECRET_ROOM,
+};
 use crate::mapfile::{
     Map, PlayerStart, Sector, Sprite, Wall, CSTAT_WALL_BLOCK, CSTAT_WALL_BLOCK_HITSCAN, EXTRA_NONE,
     MAP_VERSION,
@@ -1874,7 +1876,8 @@ fn emit_map(
 }
 
 /// Verified fixture used when no catalog is supplied (or its themes list is
-/// empty): `BRICK` (626) on every surface, shade 0, door tile `BRICK`.
+/// empty): `BRICK` (626) on wall/floor/ceiling surfaces, shade 0, and the
+/// stock `DOORTILE1` (152) on doors so they stand out from walls.
 fn fixture_theme() -> Theme {
     let surface = || SurfaceTile {
         picnum: BRICK,
@@ -1887,8 +1890,8 @@ fn fixture_theme() -> Theme {
         floor_tiles: vec![surface()],
         ceiling_tiles: vec![surface()],
         door_tile: Some(DoorTile {
-            picnum: BRICK,
-            note: "BRICK fixture door".to_string(),
+            picnum: DOORTILE1,
+            note: "DOORTILE1 stock door face".to_string(),
         }),
         shade_range: (0, 0),
         decor_groups: Vec::new(),
@@ -1922,11 +1925,24 @@ fn apply_theme(
             "a theme applied to geometry needs wall, floor, and ceiling tiles".to_string(),
         ));
     }
-    let door_tile = theme
+    // The theme's door tile wins when it is a real, distinguishable door
+    // texture. If it equals every wall tile in the theme (the old shipped
+    // fixture theme used BRICK for both), doors would be invisible against
+    // the walls, so fall back to the verified stock `DOORTILE1` (152).
+    let theme_door = theme
         .door_tile
         .as_ref()
         .map(|tile| tile.picnum)
-        .unwrap_or(BRICK);
+        .unwrap_or(DOORTILE1);
+    let door_tile = if theme
+        .wall_tiles
+        .iter()
+        .all(|tile| tile.picnum == theme_door)
+    {
+        DOORTILE1
+    } else {
+        theme_door
+    };
     let (shade_min, shade_max) = theme.shade_range;
     if shade_min > shade_max {
         return Err(GenerateError::Internal(
@@ -1955,14 +1971,13 @@ fn apply_theme(
         // Door faces are the portal walls touching a door sector. When the
         // door is closed (`ceilingz == floorz`) Build draws the front wall's
         // `picnum` above the neighbor ceiling (`engine.cpp` around line 4710),
-        // so both sides of each door portal carry the theme's door tile.
+        // so both sides of each door portal carry the door tile. The door
+        // sector's solid side walls (the jamb faces) also carry it so the
+        // whole doorway reads as one distinct frame; ordinary walls keep the
+        // sector's theme wall tile.
         for wall in &mut walls[start..end] {
-            let door_portal = if in_door_sector {
-                wall.nextsector >= 0
-            } else {
-                wall.nextsector >= door_sector_start as i16
-            };
-            wall.picnum = if door_portal { door_tile } else { wall_tile };
+            let door_face = in_door_sector || wall.nextsector >= door_sector_start as i16;
+            wall.picnum = if door_face { door_tile } else { wall_tile };
             wall.shade = shade;
             wall.pal = 0;
             // Keep the masked-wall texture unused (cstat bit 4 is clear).
@@ -3050,6 +3065,28 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(point_in_polygon(map.start.x, map.start.y, &points));
 
+        let door_sectors: std::collections::BTreeSet<usize> = map
+            .sectors
+            .iter()
+            .enumerate()
+            .filter(|(_, sector)| (sector.lotag & 0xff) == ST_CEILING_DOOR)
+            .map(|(index, _)| index)
+            .collect();
+        assert!(!door_sectors.is_empty(), "generated maps have doors");
+        // A wall is a door face or jamb when its own sector is a door sector
+        // or when it is a portal into one.
+        let mut door_walls = vec![false; map.walls.len()];
+        for (sector_index, sector) in map.sectors.iter().enumerate() {
+            let start = sector.wallptr as usize;
+            let end = start + sector.wallnum as usize;
+            for (offset, wall) in map.walls[start..end].iter().enumerate() {
+                let wall_index = start + offset;
+                let faces_door_sector = wall.nextsector >= 0
+                    && door_sectors.contains(&(wall.nextsector as usize));
+                door_walls[wall_index] =
+                    door_sectors.contains(&sector_index) || faces_door_sector;
+            }
+        }
         for sector in &map.sectors {
             let is_door = (sector.lotag & 0xff) == ST_CEILING_DOOR;
             let clearance = sector.floor_z.get() - sector.ceiling_z.get();
@@ -3075,8 +3112,20 @@ mod tests {
         }
 
         let mut portal_count = 0usize;
-        for wall in &map.walls {
-            assert_eq!(wall.picnum, BRICK);
+        let mut door_wall_count = 0usize;
+        for (wall_index, wall) in map.walls.iter().enumerate() {
+            if door_walls[wall_index] {
+                assert_eq!(
+                    wall.picnum, DOORTILE1,
+                    "door faces and jambs use the stock door tile"
+                );
+                door_wall_count += 1;
+            } else {
+                assert_eq!(
+                    wall.picnum, BRICK,
+                    "ordinary walls keep the BRICK fixture tile"
+                );
+            }
             assert_eq!(wall.lotag, 0);
             assert_eq!(wall.hitag, 0);
             assert_eq!(wall.cstat & CSTAT_WALL_MASKED, 0, "no see-through mask");
@@ -3089,6 +3138,7 @@ mod tests {
         }
         assert!(portal_count >= 2, "at least one doorway pair");
         assert_eq!(portal_count % 2, 0);
+        assert!(door_wall_count >= 4, "at least one door has textured faces");
 
         // Sector bounding boxes may touch at a portal but must not overlap.
         let boxes: Vec<_> = map

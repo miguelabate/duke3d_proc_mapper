@@ -130,6 +130,8 @@ fn theme_application_is_deterministic_and_applies_tiles_shade_and_visibility() {
     let second = generate_with_catalog(&params, &catalog).unwrap();
     assert_eq!(first.write_bytes().unwrap(), second.write_bytes().unwrap());
 
+    // Door faces/jambs use the theme's distinct door tile (632 here);
+    // ordinary walls use one of the theme wall tiles.
     let allowed_walls: std::collections::BTreeSet<i16> = [626, 627, 632].into_iter().collect();
     let allowed_floors: std::collections::BTreeSet<i16> = [628, 629].into_iter().collect();
     let allowed_ceilings: std::collections::BTreeSet<i16> = [630, 631].into_iter().collect();
@@ -155,18 +157,20 @@ fn theme_application_is_deterministic_and_applies_tiles_shade_and_visibility() {
         let start = sector.wallptr as usize;
         let end = start + sector.wallnum as usize;
         for wall in &first.walls[start..end] {
-            let touches_door = door_sectors.contains(&sector_index) && wall.nextsector >= 0
-                || (wall.nextsector >= 0 && door_sectors.contains(&(wall.nextsector as usize)));
+            let touches_door = door_sectors.contains(&sector_index)
+                || (wall.nextsector >= 0
+                    && door_sectors.contains(&(wall.nextsector as usize)));
             if touches_door {
                 assert_eq!(
                     wall.picnum.get(),
                     632,
-                    "door faces must use the theme door_tile"
+                    "door faces and jambs must use the theme door_tile"
                 );
                 door_face_walls += 1;
             } else {
                 assert!(
-                    allowed_walls.contains(&wall.picnum.get()),
+                    allowed_walls.contains(&wall.picnum.get())
+                        && wall.picnum.get() != 632,
                     "non-door wall used unexpected picnum {}",
                     wall.picnum.get()
                 );
@@ -382,4 +386,66 @@ fn missing_decor_tile_height_uses_the_safe_fallback_and_never_clips() {
         "unknown-height TREE1 must not be placed while the fallback cannot fit"
     );
     validate(&map).expect("map still validates");
+}
+
+fn assert_door_tile_distinct(map: &mapgen::Map, expected_door: i16, expected_wall: i16) {
+    let door_sectors: std::collections::BTreeSet<usize> = map
+        .sectors
+        .iter()
+        .enumerate()
+        .filter(|(_, sector)| (sector.lotag & 0xff) == 20)
+        .map(|(index, _)| index)
+        .collect();
+    assert!(!door_sectors.is_empty(), "map has doors");
+    assert_ne!(expected_door, expected_wall, "door tile must differ from wall tile");
+    let mut door_walls = 0usize;
+    for (sector_index, sector) in map.sectors.iter().enumerate() {
+        let start = sector.wallptr as usize;
+        let end = start + sector.wallnum as usize;
+        for wall in &map.walls[start..end] {
+            let touches_door = door_sectors.contains(&sector_index)
+                || (wall.nextsector >= 0
+                    && door_sectors.contains(&(wall.nextsector as usize)));
+            if touches_door {
+                assert_eq!(wall.picnum.get(), expected_door);
+                door_walls += 1;
+            } else {
+                assert_eq!(
+                    wall.picnum.get(),
+                    expected_wall,
+                    "ordinary walls keep the wall tile"
+                );
+            }
+        }
+    }
+    assert!(door_walls >= 4);
+}
+
+#[test]
+fn doors_use_the_stock_door_tile_without_a_catalog() {
+    let map = generate(&params(1, 3)).unwrap();
+    assert_door_tile_distinct(&map, 152, 626);
+}
+
+#[test]
+fn shipped_catalog_uses_the_distinct_stock_door_tile_and_keeps_brick_walls() {
+    let catalog = shipped_catalog();
+    let map = generate_with_catalog(&params(1, 3), &catalog).unwrap();
+    assert_door_tile_distinct(&map, 152, 626);
+}
+
+#[test]
+fn theme_door_tile_equal_to_the_only_wall_tile_falls_back_to_the_stock_door_tile() {
+    use mapgen::catalog::DoorTile;
+    use mapgen::units::PicNum;
+
+    let mut catalog = shipped_catalog();
+    // Simulate an older fixture theme whose door_tile was the same BRICK tile
+    // as its walls.
+    catalog.themes[0].door_tile = Some(DoorTile {
+        picnum: PicNum::new(626),
+        note: "BRICK same as wall".to_string(),
+    });
+    let map = generate_with_catalog(&params(1, 3), &catalog).unwrap();
+    assert_door_tile_distinct(&map, 152, 626);
 }

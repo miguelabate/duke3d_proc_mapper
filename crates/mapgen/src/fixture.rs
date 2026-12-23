@@ -16,6 +16,14 @@ use crate::units::PicNum;
 /// for this milestone does not treat it as a damaging floor or a breakable wall.
 pub const BRICK: PicNum = PicNum::new(626);
 
+/// `DOORTILE1` — `names.h` line 100: `#define DOORTILE1 152`.
+///
+/// Stock door face texture. `CheckDoorTile` (`sector.cpp` lines 148-176) lists
+/// it as a door tile, and the M8 playtest found doors indistinguishable from
+/// walls when they carried the wall tile. Used only on door sectors and their
+/// adjacent portal faces; ordinary walls keep the theme/fixture tile.
+pub const DOORTILE1: PicNum = PicNum::new(152);
+
 /// `NUKEBUTTON` — `names.h` line 96: `#define NUKEBUTTON 142`.
 ///
 /// The level-exit switch. Pressing Open on it ends the level when `pal` is 0.
