@@ -327,10 +327,12 @@ Checklist:
 
 Milestone 8 (revised after the M8 playtest) raises the default room height to
 `256 << 8`, varies room/corridor heights roughly 192–320 editor pixels
-(minimum walkable clearance `192 << 8`), adds `ST_20` doors with the distinct
-`DOORTILE1` (152) face/jamb texture, catalog theme textures/shade/visibility,
-decor vertical fit, `--keys` locked doors with one wall-aligned `ACCESSSWITCH`
-sprite per lock, `--secrets`, and `init-catalog --art`.
+(minimum walkable clearance `192 << 8`), adds thin `ST_20` doors (64 Build
+units / 1/16 tile deep along the passage, still 2 tiles wide) with the
+distinct `DOORTILE1` (152) face/jamb texture, catalog theme
+textures/shade/visibility, decor vertical fit, `--keys` locked doors with one
+wall-aligned `ACCESSSWITCH` sprite per lock, `--secrets`, and
+`init-catalog --art`.
 
 Same base GRP rules as all earlier checks: use `-j /home/miguel/games/duke3d`
 and `-map <path>` with EDuke32 (never `-g` for the base GRP). `out/` is
@@ -357,6 +359,9 @@ cargo run -p cli -- generate --seed 1 --rooms 10 --loops 2 --catalog catalogs/ -
 cargo run -p cli -- generate --seed 2 --rooms 10 --loops 2 --catalog catalogs/ --difficulty 3 --keys --secrets 1 --out out/m8_seed2_d3_keys_secrets.map
 cargo run -p cli -- generate --seed 1 --rooms 10 --loops 2 --catalog catalogs/ --difficulty 5 --keys --secrets 2 --out out/m8_seed1_d5_keys_secrets.map
 ```
+
+These playtest maps (and the two seeded goldens) now use thin 64-Build-unit
+`ST_20` door sectors.
 
 The shipped catalog is unreviewed, so `generate --catalog catalogs/` prints the
 expected `reviewed = false` warning. `TREE1` now carries the verified
@@ -393,6 +398,7 @@ Checklist:
 
 - [ ] `m8_room.map` and `m8_two_rooms.map` load and are visibly taller than the earlier 64-pixel rooms; rooms feel tall at 256 px; the player is not crushed and jumping does not clip the ceiling.
 - [ ] `m8_nocat.map` / `m8_nocat_loops2.map`: rooms and corridors have some floor/ceiling height variation around 192–320 px, no sector feels cramped (nothing below 192 editor pixels of clearance), and every doorway has a visible `ST_20` ceiling door that opens and closes with Open (use) from either side. Door panels are visually distinct from the walls and show the stock `DOORTILE1` (152) tile when closed; ordinary walls/floors/ceilings are still `BRICK` (626).
+- [ ] Doors look like thin standard doors (64 Build units / 1/16 tile deep, 2 tiles wide across the opening), not thick 1-tile slabs. Each opens fully to the neighboring ceiling and the whole 2-tile doorway is passable while open; closed doors block movement, and the player is not snagged on the thin jambs.
 - [ ] `m8_theme.map`: with the `fixture` theme, surfaces are `BRICK` 626 and doors use `DOORTILE1` 152, shade is uniform `[0,0]`; with a human-themed catalog, wall/floor/ceiling/door tiles match the theme (a distinct theme `door_tile` is used; a door tile equal to the wall tile falls back to 152 so doors stay findable), room brightness varies within `shade_range`, and lighting/visibility looks sensible (no pitch-black rooms).
 - [ ] Trees never clip ceilings: no `TREE1` (or other tall decor) sprite pokes into or gets clipped by a room or corridor ceiling in any of the maps, including the three `m8_seed*_keys_secrets.map` files; lower-ceilinged sectors skip tall decor cleanly rather than clipping or distorting sprite scale. Decor with a missing `tile_height` is skipped, not clipped.
 - [ ] `m8_keys_secrets.map` / `m8_seed2_keys.map` / the three `out/m8_seed*_keys_secrets.map` playtest maps: the blue `ACCESSCARD` key is visible on the floor in a room on the start side of the locked door and can be picked up.
@@ -412,7 +418,7 @@ Checklist:
 
 - [ ] The map opens with no corruption dialog.
 - [ ] Room/corridor sectors have varied floor and ceiling z around 192–320 px; no walkable room/corridor height is below 192 editor pixels; adjacent portal floor steps are small (<=20 pixels).
-- [ ] Door sectors have lotag 20 (`CEILING DOOR`), `ceilingz == floorz` when closed, two red portal walls, and two solid side walls. Door faces and jambs use a distinct door tile (`DOORTILE1` 152 without `--catalog`, or the theme `door_tile` when distinct); ordinary walls keep their wall tile.
+- [ ] Door sectors have lotag 20 (`CEILING DOOR`), `ceilingz == floorz` when closed, two red portal walls, and two solid side walls. The sector is 64 Build units deep along the passage and 2048 units wide across it; the adjacent corridor piece is still a positive rectangle. Door faces and jambs use a distinct door tile (`DOORTILE1` 152 without `--catalog`, or the theme `door_tile` when distinct); ordinary walls keep their wall tile.
 - [ ] On the key/lock maps, the locked door sector contains an invisible `ACTIVATORLOCKED` sprite (picnum 4, lotag matching the switch); there is exactly one approach-side `ACCESSSWITCH` **sprite** (picnum 130, wall-aligned, cstat 80, xrepeat/yrepeat 64, pal 0 blue / 21 red / 23 yellow) with the same lotag, and no wall uses picnum 130. Key sprite picnum 60 (`ACCESSCARD`) has pal matching its color and sits on the floor in a room before the lock.
 - [ ] Exactly one secret room sector per requested secret has lotag 32767 (`SECRET AREA`); verify `--secrets 1` produced one tagged sector.
 - [ ] `TREE1` decor has the verified `tile_height = 127` and no sprite pokes above its sector ceiling; a catalog with missing `tile_height` warns about the 512 px fallback and skips the decor.

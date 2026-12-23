@@ -534,6 +534,17 @@ are recorded in `docs/decisions.md`.
 | Door face texture | `source/build/src/engine.cpp` lines 4710-4715 (`setup_globals_wall1(wal, wal->picnum)` for upper wall) and lines 4823-4828 (lower wall); `DOORTILE1` 152 at `names.h:100`, `CheckDoorTile` at `sector.cpp:148-176` | When the door sector is closed (`ceilingz == floorz`), the portal wall's `picnum` fills the opening. Door faces and the door-sector jamb walls now use `DOORTILE1` (152) by default, or the theme `door_tile` when distinct; normal walls keep their wall tile. |
 | Portal cstat | Milestone 2 section above (`clip.cpp`; `buildtypes.h`) | Door portal walls keep `cstat` 0; solid side walls use the blocking bits. |
 
+### Thin `ST_20` door sectors (M8 playtest, 2026-12-22)
+
+Stock measurement (local `/home/miguel/games/duke3d/DUKE3D.GRP` E1L1–E1L6, read-only in `/tmp`, no asset committed): of the 83 four-wall lotag-20 door sectors, depth is 32 (22), 45 (3), 60 (1), 64 (22), 91 (7), 128 (12), 181 (4), 192 (1), 256 (8), 272 (1), 896 (1), 1024 (1) Build units. Median/mode 64, hence `DOOR_DEPTH_UNITS = 64` (`docs/decisions.md`). The sector keeps its 2-tile (2048-unit) width, so Duke's `clipdist` 164 still fits the open doorway.
+
+| What | Source | Conclusion |
+|---|---|---|
+| Ceiling door opening with a thin sector | `source/duke3d/src/sector.cpp:859-891` `ST_20_CEILING_DOOR`: without bit 15 it finds the neighboring ceiling with `nextsectorneighborz(sectNum, ceilingz, -1, -1)` and calls `SetAnimation` on `ceilingz`; bit 15 toggles and returns it to `floorz` (or an SE_9 target) | The door raises its ceiling to the neighboring sector's ceiling. The branch reads lotag, ceilingz/floorz, extra, and neighbor ceilings, never wall spacing or sector depth. |
+| Neighbor search on a thin door | `source/build/src/engine.cpp:12648-12682` `nextsectorneighborz` scans the sector's own wall loop for `nextsector` and compares neighbor ceiling z; `premap.cpp:1332-1341` only sets `extra = 256` and the closed/open bit | A 64-unit door is still a four-wall sector with two reciprocal portal walls, so `nextsectorneighborz` finds the same neighbors as a 1-tile door. The door's own depth does not enter the calculation. |
+| Other `ST_20` handling | `source/duke3d/src/actors.cpp:6403` (`dukeValidateSectorPlaysSound` switch lists `ST_20_CEILING_DOOR`), `actors.cpp:7265-7284` (`SE_10_DOOR_AUTO_CLOSE` activates an idle `ST_20` ceiling animation) | Both paths key only on lotag and the ceiling animation; no sector-depth or width condition is checked. |
+| Open passage | `sector.cpp:859-891` raises `ceilingz` above `floorz` by the neighbor ceiling target; `clip.cpp` passes/clips by wall `cstat` and floor/ceiling z, not sector thickness | When open, the thin door sector is passable exactly like a deeper door; the two portal walls keep `cstat` 0. No source found in `sector.cpp`/`actors.cpp` where depth affects door behavior. |
+
 ### Keys, keycards, and locked doors
 
 | What | Source | Conclusion |

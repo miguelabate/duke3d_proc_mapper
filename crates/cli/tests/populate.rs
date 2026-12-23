@@ -53,6 +53,35 @@ fn generate(catalog: &Path, seed: &str, difficulty: &str, extra: &[&str], name: 
     std::fs::read(&out).expect("read generated map")
 }
 
+fn assert_door_depths(map: &Map) {
+    let depth = mapgen::layout::DOOR_DEPTH_UNITS;
+    let width = 2 * mapgen::units::TILE_XY;
+    let mut doors = 0usize;
+    for (index, sector) in map.sectors.iter().enumerate() {
+        if (sector.lotag & 0xff) != 20 {
+            continue;
+        }
+        doors += 1;
+        let start = sector.wallptr as usize;
+        let end = start + sector.wallnum as usize;
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+        for wall in &map.walls[start..end] {
+            min_x = min_x.min(wall.x.get());
+            min_y = min_y.min(wall.y.get());
+            max_x = max_x.max(wall.x.get());
+            max_y = max_y.max(wall.y.get());
+        }
+        let w = max_x - min_x;
+        let h = max_y - min_y;
+        assert!(
+            (w == depth && h == width) || (h == depth && w == width),
+            "door sector {index} extent {w}x{h} is not {depth} deep x {width} wide"
+        );
+        assert_eq!(sector.ceiling_z, sector.floor_z);
+    }
+    assert!(doors > 0, "generated map should contain doors");
+}
+
 fn copy_shipped(dest: &Path) {
     let _ = std::fs::remove_dir_all(dest);
     std::fs::create_dir_all(dest).expect("create temp catalog");
@@ -249,6 +278,23 @@ fn theme_keys_secrets_are_deterministic_and_validated_across_seeds() {
         assert_eq!(first, second, "seed {seed} must be byte-identical");
         let map = Map::read_bytes(&first).expect("parse m8 map");
         mapgen::validate(&map).expect("m8 map validates");
+        assert_door_depths(&map);
+        let door_sectors: std::collections::BTreeSet<usize> = map
+            .sectors
+            .iter()
+            .enumerate()
+            .filter(|(_, sector)| (sector.lotag & 0xff) == 20)
+            .map(|(index, _)| index)
+            .collect();
+        for sprite in &map.sprites {
+            if door_sectors.contains(&(sprite.sectnum as usize)) {
+                assert_eq!(
+                    sprite.picnum.get(),
+                    mapgen::fixture::ACTIVATORLOCKED.get(),
+                    "only the structural lock companion may sit in a door sector"
+                );
+            }
+        }
         assert_eq!(map.sectors.iter().filter(|s| s.lotag == 32767).count(), 1);
         assert!(map
             .sectors

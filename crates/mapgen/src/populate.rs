@@ -104,7 +104,11 @@ const PICKUP_SHADE: i8 = -17;
 /// `CSTAT_SPRITE_BLOCK_HITSCAN`. The engine's `cstat = 257` is those two bits.
 pub const BLOCKING_SPRITE_CSTAT: u16 = CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_BLOCK_HITSCAN;
 
-/// A rectangle in Build x/y units, inclusive bounds.
+/// A rectangle in Build x/y units, half-open: `[min_x, max_x) × [min_y, max_y)`.
+///
+/// Layout planning uses whole-tile rectangles, but a door sector must be
+/// sub-tile (64 Build units deep), so emitted corridors and doors use this
+/// Build-unit form. The maximum edges are wall lines, not interior points.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct BuildRect {
     pub min_x: BuildXy,
@@ -121,6 +125,25 @@ impl BuildRect {
             max_x: BuildXy::new((x + w) * TILE_XY),
             max_y: BuildXy::new((y + h) * TILE_XY),
         }
+    }
+
+    pub(crate) fn width(self) -> i32 {
+        self.max_x.get() - self.min_x.get()
+    }
+
+    pub(crate) fn height(self) -> i32 {
+        self.max_y.get() - self.min_y.get()
+    }
+
+    /// Center point in Build x/y units.
+    ///
+    /// Door and tile dimensions are even, so the midpoint stays an integer
+    /// wall-safe point (for a 64-unit door it is 32 units from each face).
+    pub(crate) fn center(self) -> (BuildXy, BuildXy) {
+        (
+            BuildXy::new(self.min_x.get() + self.width() / 2),
+            BuildXy::new(self.min_y.get() + self.height() / 2),
+        )
     }
 }
 

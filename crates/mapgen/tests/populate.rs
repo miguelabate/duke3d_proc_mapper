@@ -281,6 +281,88 @@ fn multiple_key_colors_place_matching_keys_and_locked_switch_palettes() {
     );
 }
 
+/// Every ST_20 door is `DOOR_DEPTH_UNITS` deep along the passage and still 2
+/// tiles wide across it, whichever axis it is oriented on.
+fn assert_thin_doors(map: &mapgen::Map, context: &str) -> usize {
+    let door_width = 2 * mapgen::units::TILE_XY;
+    let mut door_count = 0usize;
+    for (index, sector) in map.sectors.iter().enumerate() {
+        if (sector.lotag & 0xff) != 20 {
+            continue;
+        }
+        door_count += 1;
+        let start = sector.wallptr as usize;
+        let end = start + sector.wallnum as usize;
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+        for wall in &map.walls[start..end] {
+            min_x = min_x.min(wall.x.get());
+            min_y = min_y.min(wall.y.get());
+            max_x = max_x.max(wall.x.get());
+            max_y = max_y.max(wall.y.get());
+        }
+        let w = max_x - min_x;
+        let h = max_y - min_y;
+        let depth = mapgen::layout::DOOR_DEPTH_UNITS;
+        assert!(
+            (w == depth && h == door_width) || (h == depth && w == door_width),
+            "{context}: door sector {index} extent {w}x{h} is not {depth} deep x {door_width} wide"
+        );
+        assert_eq!(sector.ceiling_z, sector.floor_z, "{context}: closed ST_20");
+    }
+    assert!(door_count > 0, "{context}: map should contain doors");
+    door_count
+}
+
+#[test]
+fn door_depth_and_population_are_correct_with_catalog_keys_and_secrets() {
+    let catalog = shipped_catalog();
+    for seed in [0u64, 1, 2, 7, 42] {
+        for (difficulty, keys, secrets) in [(1u8, false, 0u32), (3, true, 0), (5, true, 2)] {
+            let params = GenerateParams::try_new_with_population(
+                seed, 10, 2, 6, 10, difficulty, None, None, None,
+            )
+            .unwrap()
+            .with_features(keys, secrets);
+            let map = generate_with_catalog(&params, &catalog).unwrap_or_else(|err| {
+                panic!("seed {seed} d{difficulty} keys {keys} secrets {secrets}: {err}")
+            });
+            validate(&map).expect("thin-door populated map validates");
+            let context = format!("seed {seed} d{difficulty} keys {keys} secrets {secrets}");
+            assert_thin_doors(&map, &context);
+
+            let door_sectors: std::collections::BTreeSet<usize> = map
+                .sectors
+                .iter()
+                .enumerate()
+                .filter(|(_, sector)| (sector.lotag & 0xff) == 20)
+                .map(|(index, _)| index)
+                .collect();
+            for (sprite_index, sprite) in map.sprites.iter().enumerate() {
+                if door_sectors.contains(&(sprite.sectnum as usize)) {
+                    assert_eq!(
+                        sprite.picnum.get(),
+                        mapgen::fixture::ACTIVATORLOCKED.get(),
+                        "{context}: population sprite {sprite_index} (picnum {}) landed in a door sector",
+                        sprite.picnum.get()
+                    );
+                }
+            }
+            if keys {
+                // The lock companion must stay inside its thin door sector
+                // while the approach switch stays outside it.
+                assert!(map.sprites.iter().any(|sprite| {
+                    sprite.picnum.get() == mapgen::fixture::ACTIVATORLOCKED.get()
+                        && door_sectors.contains(&(sprite.sectnum as usize))
+                }));
+                assert!(map.sprites.iter().any(|sprite| {
+                    sprite.picnum.get() == mapgen::fixture::ACCESSSWITCH.get()
+                        && !door_sectors.contains(&(sprite.sectnum as usize))
+                }));
+            }
+        }
+    }
+}
+
 #[test]
 fn too_many_secret_rooms_is_a_clean_error() {
     let catalog = shipped_catalog();
@@ -504,6 +586,48 @@ fn each_lock_has_exactly_one_switch_sized_wall_sprite_and_no_switch_wall() {
                 assert_eq!(switch.statnum, 0);
                 assert_eq!(switch.clipdist, 32);
                 assert!(switch.ang >= 0 && switch.ang < 2048);
+
+                // The switch stays in the approach sector next to its door,
+                // mounted 1 Build unit off a solid wall. Thinning the door
+                // must not move it into the door sector or off the wall.
+                let approach = switch.sectnum as usize;
+                let door = activator.sectnum as usize;
+                assert_ne!(approach, door, "switch sits outside the door sector");
+                let approach_sector = &map.sectors[approach];
+                let wall_start = approach_sector.wallptr as usize;
+                let wall_end = wall_start + approach_sector.wallnum as usize;
+                assert!(
+                    map.walls[wall_start..wall_end]
+                        .iter()
+                        .any(|wall| wall.nextsector == door as i16),
+                    "switch approach sector must portal into its door"
+                );
+                let mut flush_on_solid_wall = false;
+                for wall in &map.walls[wall_start..wall_end] {
+                    if wall.nextsector >= 0 {
+                        continue;
+                    }
+                    let next = &map.walls[wall.point2 as usize];
+                    let (x1, y1) = (wall.x.get(), wall.y.get());
+                    let (x2, y2) = (next.x.get(), next.y.get());
+                    let (sx, sy) = (switch.x.get(), switch.y.get());
+                    let distance = if x1 == x2 && sy >= y1.min(y2) && sy <= y1.max(y2) {
+                        Some((sx - x1).abs())
+                    } else if y1 == y2 && sx >= x1.min(x2) && sx <= x1.max(x2) {
+                        Some((sy - y1).abs())
+                    } else {
+                        None
+                    };
+                    if distance == Some(1) {
+                        flush_on_solid_wall = true;
+                        break;
+                    }
+                }
+                assert!(
+                    flush_on_solid_wall,
+                    "switch lotag {} should sit 1 unit off an approach solid wall",
+                    switch.lotag
+                );
             }
         }
     }

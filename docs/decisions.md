@@ -298,3 +298,34 @@ Placement computes `rendered_height = tile_height * yrepeat * 4` stored z-units 
 - `generate_seed1_rooms10_loops2.map`: same categories; header start z, all sector ceiling/floor z, 66 door-face/jamb walls `picnum` 626 → 152, exit sprite z, and some visibility values changed by the same RNG-stream effect.
 
 No sector/wall counts, wall coordinates, portal links, or non-exit sprites changed. The lock representation does not appear in these goldens because they are generated without `--catalog` (and `--keys` requires a catalog). Same seed/params/catalog remains byte-identical.
+
+## 2026-12-22 — M8 playtest: thin ST_20 door sectors (64 Build units)
+
+**Decision.** Every carved `ST_20` door sector is now `DOOR_DEPTH_UNITS = 64` Build units deep along the passage (1/16 tile) instead of a full 1-tile (1024-unit) slice. The opening across the passage stays 2 tiles (2048 Build units), so Duke (`clipdist` 164) still fits when the door is open. The depth is a named constant in `crates/mapgen/src/layout.rs` with the stock measurement in its comment.
+
+**Stock measurement (source: local `/home/miguel/games/duke3d/DUKE3D.GRP`, read-only measurement in `/tmp`, never copied or committed).** E1L1–E1L6 (E1L7 and E1L8 contain no lotag-20 sectors) contain 83 four-wall lotag-20 door sectors. Their depth (length of the solid side walls, i.e. the short dimension along the passage) in Build units:
+
+| depth | 32 | 45 | 60 | 64 | 91 | 128 | 181 | 192 | 256 | 272 | 896 | 1024 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| count | 22 | 3 | 1 | 22 | 7 | 12 | 4 | 1 | 8 | 1 | 1 | 1 |
+
+The median and one of the two modes is 64; 12 doors are 128. 64 Build units is the common stock value and is inside the reasonable 64–256 unit range.
+
+**Sub-tile representation.** Layout planning (BSP placement, corridors, collision checks) remains in whole tiles (`TileRect`). Emission geometry is in integer Build x/y units:
+
+- `BuildRect` (in `populate.rs`) is the shared half-open Build-unit rectangle; it gains `width`, `height`, and `center` helpers. Rooms convert from `TileRect` through `checked_build_rect` at emission and in `build_areas`.
+- `Corridor` keeps its tile-aligned `plan_rect` for pre-carve planning and an `emitted: BuildRect` for the map. `carve_door` slices `DOOR_DEPTH_UNITS` from the door end of `emitted`, moves the corridor's door-end wall inward by 64 units, and leaves `plan_rect` unchanged because all planning already finished. Checked arithmetic rejects a zero/negative remaining rectangle. The candidate filter still requires at least 2 tiles of passage so the remaining corridor is at least 1 tile long.
+- `Door.rect` is a `BuildRect`. Door openings stay 2-tile-wide segments; `emit_rect`, `opening_portals`, `build_areas`, and lock wiring now operate on Build-unit rectangles and convert opening endpoints from tiles through `scale_tile` (still enforcing the ±65536 coordinate bound). All wall vertices remain integers.
+- `ACTIVATORLOCKED` uses `door.rect.center()` (32 units from each door face), so it stays strictly inside the thin door sector. The `ACCESSSWITCH` sprite selection and placement logic is unchanged: it remains in the approach sector, 1 unit off a solid wall, and the approach sector still portals directly into the door.
+
+**ST_20 behavior and depth.** Checked in the pinned `vendor-ref/eduke32` checkout (`docs/verify.md`): `sector.cpp:859-891` raises the ceiling to a neighboring sector's ceiling via `nextsectorneighborz`; `actors.cpp:6403` and `:7274` recognize `ST_20` for sound/auto-close; neither reads any wall spacing or sector thickness. `nextsectorneighborz` (`engine.cpp:12648-12682`) only scans the door sector's walls for `nextsector` and compares neighboring ceiling z, and our door keeps both reciprocal portals. The open door is passable because its ceiling rises above its floor; no depth threshold exists in these paths. A thin door therefore opens fully like a 1-tile one.
+
+**Tests.** Added door-depth assertions for every generated `ST_20` sector (depth `DOOR_DEPTH_UNITS` on whichever axis is short, width 2048 on the other) across seeds without `--catalog` (`layout::tests::every_generated_door_is_thin_across_seeds`), with the shipped catalog and `--keys`/`--secrets` (`mapgen/tests/populate.rs`, also checking every non-structural sprite stays out of door sectors), and through the CLI with `--keys --secrets` (`cli/tests/populate.rs`). The lock-switch test now also confirms the switch stays in an approach sector that portals into the door and sits 1 unit off a solid wall. Existing portal, validator, lock, and population tests still pass.
+
+**Golden regeneration.** Deliberately regenerated all four `tests/golden/*.map` files with the CLI commands (`generate-room`, `generate-two-rooms`, `generate --seed 1 --rooms 10 --difficulty 3`, `generate --seed 1 --rooms 10 --loops 2`). Exact differences vs. the previous goldens:
+
+- `single_room.map` and `two_rooms.map`: byte-identical. Those hand-built maps have no generated `ST_20` doors.
+- `generate_seed1_rooms10.map`: same 29 sectors, 156 walls, and 1 sprite; header, sector fields (z/shade/visibility/lotag), portal links, all wall `point2`/`nextwall`/`nextsector`/`picnum` values, and the exit sprite did not change. The 9 `ST_20` door sectors changed extent from 1024×2048 or 2048×1024 to 64×2048 or 2048×64. Their 9 adjacent corridor pieces grew by 960 Build units (the door's far face moved from 1024 units to 64 units from the room wall). 54 wall records changed: 36 vertices moved in x/y and 36 wall `xrepeat` values changed (18 walls changed both; the total distinct changed walls is 54), covering door faces/jambs and the neighboring corridor walls. Shorter door jambs clamp `xrepeat` to 1.
+- `generate_seed1_rooms10_loops2.map`: same 35 sectors, 196 walls, and 1 sprite; no header/sector/sprite/portal/picnum changes. The 11 doors changed from 1024-deep to 64-deep and their 11 adjacent corridor pieces grew back 960 units. 66 wall records changed: 44 vertices moved in x/y and 44 `xrepeat` values changed (22 walls both; 66 total).
+
+No RNG stream changed (the depth is a fixed constant), so heights, themes, visibility, and catalog population for a given seed are unchanged except where corridor/door coordinates moved. Same seed + params + catalog remains byte-identical.

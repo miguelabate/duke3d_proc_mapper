@@ -67,6 +67,23 @@ use crate::validate;
 /// `clipdist` of 164 (`premap.cpp` `P_ResetExtents`). See `docs/verify.md`.
 const DOOR_TILES: i32 = 2;
 
+/// Depth of each carved `ST_20` door sector along the passage, in Build units.
+///
+/// Measured from the stock E1 maps E1L1–E1L6 in the local DUKE3D.GRP (read-only
+/// measurement, never committed): among the 83 four-wall lotag-20 door sectors,
+/// depth values are 32 (22 doors), 45 (3), 60 (1), 64 (22), 91 (7), 128 (12),
+/// 181 (4), 192 (1), 256 (8), 272 (1), 896 (1), and 1024 (1). The median and
+/// one of the two modes is 64 Build units (1/16 tile). The M8 playtest reported
+/// that 1-tile (1024-unit) doors were too thick, so this uses the common stock
+/// 64-unit depth. The width across the passage stays 2 tiles. Recorded in
+/// `docs/decisions.md`; the ST_20 open behavior in `vendor-ref/eduke32` does not
+/// depend on sector depth (`docs/verify.md`).
+///
+/// Layout planning remains in whole tiles (`TileRect`); corridor ends and door
+/// sectors carry a Build-unit [`BuildRect`] so this sub-tile depth has integer
+/// wall coordinates while rooms and corridor routing stay tile-based.
+pub const DOOR_DEPTH_UNITS: i32 = 64;
+
 /// Tiles of solid wall kept on each side of a doorway.
 ///
 /// [`portals::split_axis_aligned_wall`] rejects a portal that touches either
@@ -490,7 +507,9 @@ fn catalog_key_colors(
 }
 
 /// Full-side, >= 2 tile-long room-facing corridor ends that can donate a
-/// 1-tile door sector.
+/// thin door sector (carefully: the remaining corridor must stay at least one
+/// tile long, which is why a 2-tile minimum passage is kept even though the
+/// door itself is only 64 Build units deep).
 fn collect_door_candidates(
     layout: &Layout,
 ) -> std::collections::BTreeMap<usize, Vec<DoorCandidate>> {
@@ -506,12 +525,12 @@ fn collect_door_candidates(
         std::collections::BTreeMap::new();
     for (corridor_index, corridor) in layout.corridors.iter().enumerate() {
         for side in Side::all() {
-            let (low, high) = wall_bounds(corridor.rect, side);
-            let perpendicular = match side {
-                Side::North | Side::South => corridor.rect.h,
-                Side::East | Side::West => corridor.rect.w,
+            let (low, high) = wall_bounds(corridor.plan_rect, side);
+            let (perpendicular, passage) = match side {
+                Side::North | Side::South => (corridor.plan_rect.w, corridor.plan_rect.h),
+                Side::East | Side::West => (corridor.plan_rect.h, corridor.plan_rect.w),
             };
-            if perpendicular < 2 {
+            if perpendicular < DOOR_TILES || passage < 2 {
                 continue;
             }
             for opening in &corridor.openings[side.index()] {
@@ -582,72 +601,80 @@ fn carve_door(
         };
         (
             opening,
-            corridor.rect,
+            corridor.emitted,
             floor_pixels,
             approach_sector,
             approach_floor_pixels,
         )
     };
 
+    // Carve a Build-unit slice `DOOR_DEPTH_UNITS` deep from the corridor end.
+    // The corridor's remaining emitted rectangle shrinks by the same amount;
+    // its tile planning footprint stays unchanged because all layout planning
+    // and overlap checks already ran. All coordinates stay integers.
     let (slice, new_rect) = match side {
         Side::West => (
-            TileRect {
-                x: old_rect.x,
-                y: old_rect.y,
-                w: 1,
-                h: old_rect.h,
+            BuildRect {
+                min_x: old_rect.min_x,
+                min_y: old_rect.min_y,
+                max_x: BuildXy::new(old_rect.min_x.get() + DOOR_DEPTH_UNITS),
+                max_y: old_rect.max_y,
             },
-            TileRect {
-                x: old_rect.x + 1,
-                y: old_rect.y,
-                w: old_rect.w - 1,
-                h: old_rect.h,
+            BuildRect {
+                min_x: BuildXy::new(old_rect.min_x.get() + DOOR_DEPTH_UNITS),
+                min_y: old_rect.min_y,
+                max_x: old_rect.max_x,
+                max_y: old_rect.max_y,
             },
         ),
         Side::East => (
-            TileRect {
-                x: old_rect.right() - 1,
-                y: old_rect.y,
-                w: 1,
-                h: old_rect.h,
+            BuildRect {
+                min_x: BuildXy::new(old_rect.max_x.get() - DOOR_DEPTH_UNITS),
+                min_y: old_rect.min_y,
+                max_x: old_rect.max_x,
+                max_y: old_rect.max_y,
             },
-            TileRect {
-                x: old_rect.x,
-                y: old_rect.y,
-                w: old_rect.w - 1,
-                h: old_rect.h,
+            BuildRect {
+                min_x: old_rect.min_x,
+                min_y: old_rect.min_y,
+                max_x: BuildXy::new(old_rect.max_x.get() - DOOR_DEPTH_UNITS),
+                max_y: old_rect.max_y,
             },
         ),
         Side::North => (
-            TileRect {
-                x: old_rect.x,
-                y: old_rect.y,
-                w: old_rect.w,
-                h: 1,
+            BuildRect {
+                min_x: old_rect.min_x,
+                min_y: old_rect.min_y,
+                max_x: old_rect.max_x,
+                max_y: BuildXy::new(old_rect.min_y.get() + DOOR_DEPTH_UNITS),
             },
-            TileRect {
-                x: old_rect.x,
-                y: old_rect.y + 1,
-                w: old_rect.w,
-                h: old_rect.h - 1,
+            BuildRect {
+                min_x: old_rect.min_x,
+                min_y: BuildXy::new(old_rect.min_y.get() + DOOR_DEPTH_UNITS),
+                max_x: old_rect.max_x,
+                max_y: old_rect.max_y,
             },
         ),
         Side::South => (
-            TileRect {
-                x: old_rect.x,
-                y: old_rect.bottom() - 1,
-                w: old_rect.w,
-                h: 1,
+            BuildRect {
+                min_x: old_rect.min_x,
+                min_y: BuildXy::new(old_rect.max_y.get() - DOOR_DEPTH_UNITS),
+                max_x: old_rect.max_x,
+                max_y: old_rect.max_y,
             },
-            TileRect {
-                x: old_rect.x,
-                y: old_rect.y,
-                w: old_rect.w,
-                h: old_rect.h - 1,
+            BuildRect {
+                min_x: old_rect.min_x,
+                min_y: old_rect.min_y,
+                max_x: old_rect.max_x,
+                max_y: BuildXy::new(old_rect.max_y.get() - DOOR_DEPTH_UNITS),
             },
         ),
     };
-    if new_rect.w < 1 || new_rect.h < 1 {
+    if old_rect.width() <= DOOR_DEPTH_UNITS
+        || old_rect.height() <= DOOR_DEPTH_UNITS
+        || new_rect.width() <= 0
+        || new_rect.height() <= 0
+    {
         return Err(GenerateError::Internal(
             "carving a door left no corridor behind".to_string(),
         ));
@@ -655,7 +682,7 @@ fn carve_door(
     let new_portal = layout.alloc_portal();
     {
         let corridor = &mut layout.corridors[corridor_index];
-        corridor.rect = new_rect;
+        corridor.emitted = new_rect;
         if let Some(entry) = corridor.openings[side.index()]
             .iter_mut()
             .find(|opening| opening.portal_id == candidate.portal_id)
@@ -1358,7 +1385,8 @@ fn add_straight(layout: &mut Layout, low: usize, high: usize, split_vertical: bo
     );
     let connection = layout.edges.len();
     layout.corridors.push(Corridor {
-        rect,
+        plan_rect: rect,
+        emitted: BuildRect::from_tiles(rect.x, rect.y, rect.w, rect.h),
         openings,
         edge: (low.min(high), low.max(high)),
         connection,
@@ -1551,7 +1579,8 @@ fn commit_jog(
         );
         let connection = layout.edges.len();
         layout.corridors.push(Corridor {
-            rect,
+            plan_rect: rect,
+            emitted: BuildRect::from_tiles(rect.x, rect.y, rect.w, rect.h),
             openings,
             edge: (low.min(high), low.max(high)),
             connection,
@@ -1574,8 +1603,10 @@ fn commit_jog(
         id_spine_high,
     );
     let connection = layout.edges.len();
+    let spine_rect = pieces.spine;
     layout.corridors.push(Corridor {
-        rect: pieces.spine,
+        plan_rect: spine_rect,
+        emitted: BuildRect::from_tiles(spine_rect.x, spine_rect.y, spine_rect.w, spine_rect.h),
         openings: spine_openings,
         edge: (low.min(high), low.max(high)),
         connection,
@@ -1596,8 +1627,15 @@ fn commit_jog(
         door_high,
         id_room_high,
     );
+    let approach_high = pieces.approach_high;
     layout.corridors.push(Corridor {
-        rect: pieces.approach_high,
+        plan_rect: approach_high,
+        emitted: BuildRect::from_tiles(
+            approach_high.x,
+            approach_high.y,
+            approach_high.w,
+            approach_high.h,
+        ),
         openings: high_openings,
         edge: (low.min(high), low.max(high)),
         connection,
@@ -1623,7 +1661,7 @@ fn pieces_free(layout: &Layout, pieces: &[TileRect]) -> bool {
         if layout
             .corridors
             .iter()
-            .any(|corridor| piece.interior_overlaps(corridor.rect))
+            .any(|corridor| piece.interior_overlaps(corridor.plan_rect))
         {
             return false;
         }
@@ -1732,14 +1770,14 @@ fn emit_map(
         }
     }
     for &room_index in &order {
-        let walls = emit_rect(
-            layout.rooms[room_index].rect,
-            &layout.rooms[room_index].doors,
-        )?;
+        let rect = checked_build_rect(layout.rooms[room_index].rect)?;
+        let walls = emit_rect(rect, &layout.rooms[room_index].doors)?;
         push_sector(&mut draft, &mut ranges, &walls)?;
     }
     for corridor in &layout.corridors {
-        let walls = emit_rect(corridor.rect, &corridor.openings)?;
+        // `emitted` is the exact Build-unit rectangle after any thin door was
+        // carved from one corridor end; `plan_rect` stays whole-tile.
+        let walls = emit_rect(corridor.emitted, &corridor.openings)?;
         push_sector(&mut draft, &mut ranges, &walls)?;
     }
     for door in &layout.doors {
@@ -2031,15 +2069,17 @@ fn place_door_wiring(
         let door_sector_i16 = i16::try_from(door_sector).map_err(|_| {
             GenerateError::Internal("too many sectors for an i16 index".to_string())
         })?;
-        let center_x = rect_center_axis(door.rect.x, door.rect.w)?;
-        let center_y = rect_center_axis(door.rect.y, door.rect.h)?;
+        // Door rectangle is already in Build units (64 deep), so its exact
+        // center is the midpoint 32 units from each face and inside the thin
+        // sector. This keeps ACTIVATORLOCKED off every wall.
+        let (center_x, center_y) = door.rect.center();
         let floor_z = ScaledZ::from_pixels(door.floor_pixels);
         // Invisible at spawn (`A_Spawn` sets cstat = 32768, statnum =
         // STAT_ACTIVATOR). Store editor defaults in the map file; the game
         // applies cstat/statnum on load.
         sprites.push(Sprite {
-            x: BuildXy::new(center_x),
-            y: BuildXy::new(center_y),
+            x: center_x,
+            y: center_y,
             z: floor_z,
             cstat: 0,
             picnum: ACTIVATORLOCKED,
@@ -2093,8 +2133,8 @@ fn place_door_wiring(
             if (mid_x - exit_x).pow(2) + (mid_y - exit_y).pow(2) < 512 * 512 {
                 continue;
             }
-            let dx = mid_x - i64::from(center_x);
-            let dy = mid_y - i64::from(center_y);
+            let dx = mid_x - i64::from(center_x.get());
+            let dy = mid_y - i64::from(center_y.get());
             let dist2 = dx * dx + dy * dy;
             if best.is_none_or(|(current, _)| dist2 < current) {
                 best = Some((dist2, index));
@@ -2158,12 +2198,6 @@ const DOOR_SWITCH_REPEAT: u8 = 64;
 /// `neartag` offsets).
 const DOOR_SWITCH_ABOVE_FLOOR_PIXELS: i32 = 16;
 
-fn rect_center_axis(origin_tiles: i32, size_tiles: i32) -> Result<i32, GenerateError> {
-    let value = (i64::from(origin_tiles) * 2 + i64::from(size_tiles)) * (TILE_XY as i64 / 2);
-    i32::try_from(value)
-        .map_err(|_| GenerateError::Internal("door center overflowed i32".to_string()))
-}
-
 /// Maximum value drawn for sector visibility. 0 = engine global visibility;
 /// small positive values (1..=16) are a gentle ambience range.
 const SECTOR_VISIBILITY_MAX: u8 = 16;
@@ -2201,8 +2235,8 @@ fn build_areas(layout: &Layout) -> Result<Vec<Area>, GenerateError> {
     let mut areas = Vec::with_capacity(room_count + layout.corridors.len() + layout.doors.len());
     for (room_index, room) in layout.rooms.iter().enumerate() {
         let sector = room_sector(layout.start, room_count, room_index);
-        let rect = BuildRect::from_tiles(room.rect.x, room.rect.y, room.rect.w, room.rect.h);
-        let portals = opening_portals(room.rect, &room.doors)?;
+        let rect = checked_build_rect(room.rect)?;
+        let portals = opening_portals(rect, &room.doors)?;
         areas.push(Area {
             sector,
             rect,
@@ -2217,13 +2251,8 @@ fn build_areas(layout: &Layout) -> Result<Vec<Area>, GenerateError> {
         let sector = i16::try_from(room_count + corridor_index).map_err(|_| {
             GenerateError::Internal("too many sectors for an i16 index".to_string())
         })?;
-        let rect = BuildRect::from_tiles(
-            corridor.rect.x,
-            corridor.rect.y,
-            corridor.rect.w,
-            corridor.rect.h,
-        );
-        let portals = opening_portals(corridor.rect, &corridor.openings)?;
+        let rect = corridor.emitted;
+        let portals = opening_portals(rect, &corridor.openings)?;
         areas.push(Area {
             sector,
             rect,
@@ -2241,8 +2270,8 @@ fn build_areas(layout: &Layout) -> Result<Vec<Area>, GenerateError> {
             i16::try_from(room_count + layout.corridors.len() + door_index).map_err(|_| {
                 GenerateError::Internal("too many sectors for an i16 index".to_string())
             })?;
-        let rect = BuildRect::from_tiles(door.rect.x, door.rect.y, door.rect.w, door.rect.h);
-        let portals = opening_portals(door.rect, &door.openings)?;
+        let rect = door.rect;
+        let portals = opening_portals(rect, &door.openings)?;
         let floor_z = ScaledZ::from_pixels(door.floor_pixels);
         areas.push(Area {
             sector,
@@ -2258,17 +2287,17 @@ fn build_areas(layout: &Layout) -> Result<Vec<Area>, GenerateError> {
 }
 
 fn opening_portals(
-    rect: TileRect,
+    rect: BuildRect,
     openings: &[Vec<Opening>; 4],
 ) -> Result<Vec<Portal>, GenerateError> {
     let mut portals = Vec::new();
     for side in Side::all() {
         for opening in &openings[side.index()] {
-            let first = point_on_side(rect, side, opening.start);
-            let second = point_on_side(rect, side, opening.end);
+            let first = point_on_side(rect, side, scale_tile(opening.start)?);
+            let second = point_on_side(rect, side, scale_tile(opening.end)?);
             portals.push(Portal {
-                a: (scale_tile(first.0)?, scale_tile(first.1)?),
-                b: (scale_tile(second.0)?, scale_tile(second.1)?),
+                a: first,
+                b: second,
             });
         }
     }
@@ -2447,11 +2476,17 @@ fn close_loops(draft: &mut [DraftWall], ranges: &[SectorRange]) -> Result<(), Ge
 
 /// Walls of one clockwise rectangle, with doorways inserted.
 ///
-/// A full-side opening (the corridor end that *is* the doorway) stays one
-/// wall. A partial opening is split by [`portals::split_axis_aligned_wall`],
-/// the same helper the milestone 2 map uses, so left / portal / right stay in
-/// `point2` order.
-fn emit_rect(rect: TileRect, openings: &[Vec<Opening>; 4]) -> Result<Vec<WallSeed>, GenerateError> {
+/// The rectangle is in Build x/y units so room, corridor, and sub-tile door
+/// sectors all share one emitter. A full-side opening (the corridor end that
+/// *is* the doorway) stays one wall; a partial opening is split by
+/// [`portals::split_axis_aligned_wall`], the same helper the milestone 2 map
+/// uses, so left / portal / right stay in `point2` order. Opening endpoints
+/// remain tile-based (the doorway width is always whole tiles) and are scaled
+/// here.
+fn emit_rect(
+    rect: BuildRect,
+    openings: &[Vec<Opening>; 4],
+) -> Result<Vec<WallSeed>, GenerateError> {
     let mut walls = Vec::new();
     for side in Side::all() {
         walls.extend(emit_side(rect, side, &openings[side.index()])?);
@@ -2465,14 +2500,12 @@ fn emit_rect(rect: TileRect, openings: &[Vec<Opening>; 4]) -> Result<Vec<WallSee
 }
 
 fn emit_side(
-    rect: TileRect,
+    rect: BuildRect,
     side: Side,
     openings: &[Opening],
 ) -> Result<Vec<WallSeed>, GenerateError> {
-    let (start_tile, end_tile) = side_endpoints(rect, side);
-    let start = tile_point(start_tile)?;
-    let end = tile_point(end_tile)?;
-    let (low, high) = wall_bounds(rect, side);
+    let (start, end) = side_endpoints(rect, side);
+    let (low, high) = unit_wall_bounds(rect, side);
     if openings.is_empty() {
         return Ok(vec![WallSeed {
             at: start,
@@ -2482,37 +2515,49 @@ fn emit_side(
 
     let mut ordered = openings.to_vec();
     sort_in_walk_order(&mut ordered, side);
-    if ordered.len() == 1 && ordered[0].start == low && ordered[0].end == high {
-        return Ok(vec![WallSeed {
-            at: start,
-            portal_id: Some(ordered[0].portal_id),
-        }]);
+    if ordered.len() == 1 {
+        let opening_start = scale_tile(ordered[0].start)?;
+        let opening_end = scale_tile(ordered[0].end)?;
+        if opening_start == low && opening_end == high {
+            return Ok(vec![WallSeed {
+                at: start,
+                portal_id: Some(ordered[0].portal_id),
+            }]);
+        }
     }
 
     let mut points = Vec::new();
     let mut cursor = start;
     for opening in &ordered {
-        if opening.start <= low || opening.end >= high || opening.start >= opening.end {
+        let opening_start = scale_tile(opening.start)?;
+        let opening_end = scale_tile(opening.end)?;
+        if opening_start.get() <= low.get()
+            || opening_end.get() >= high.get()
+            || opening_start.get() >= opening_end.get()
+        {
             return Err(GenerateError::Internal(format!(
-                "opening {}..{} is not strictly inside wall {low}..{high}",
-                opening.start, opening.end
+                "opening {}..{} is not strictly inside wall {}..{}",
+                opening_start.get(),
+                opening_end.get(),
+                low.get(),
+                high.get()
             )));
         }
         let first = if walk_increases(side) {
-            opening.start
+            opening_start
         } else {
-            opening.end
+            opening_end
         };
         let second = if walk_increases(side) {
-            opening.end
+            opening_end
         } else {
-            opening.start
+            opening_start
         };
         let split = portals::split_axis_aligned_wall(
             cursor,
             end,
-            tile_point(point_on_side(rect, side, first))?,
-            tile_point(point_on_side(rect, side, second))?,
+            point_on_side(rect, side, first),
+            point_on_side(rect, side, second),
         )?;
         points.push(WallSeed {
             at: cursor,
@@ -2545,24 +2590,32 @@ fn walk_increases(side: Side) -> bool {
     matches!(side, Side::North | Side::East)
 }
 
-fn side_endpoints(rect: TileRect, side: Side) -> ((i32, i32), (i32, i32)) {
+fn side_endpoints(rect: BuildRect, side: Side) -> ((BuildXy, BuildXy), (BuildXy, BuildXy)) {
     match side {
-        Side::North => ((rect.x, rect.y), (rect.right(), rect.y)),
-        Side::East => ((rect.right(), rect.y), (rect.right(), rect.bottom())),
-        Side::South => ((rect.right(), rect.bottom()), (rect.x, rect.bottom())),
-        Side::West => ((rect.x, rect.bottom()), (rect.x, rect.y)),
+        Side::North => ((rect.min_x, rect.min_y), (rect.max_x, rect.min_y)),
+        Side::East => ((rect.max_x, rect.min_y), (rect.max_x, rect.max_y)),
+        Side::South => ((rect.max_x, rect.max_y), (rect.min_x, rect.max_y)),
+        Side::West => ((rect.min_x, rect.max_y), (rect.min_x, rect.min_y)),
     }
 }
 
-fn point_on_side(rect: TileRect, side: Side, varying: i32) -> (i32, i32) {
+fn point_on_side(rect: BuildRect, side: Side, varying: BuildXy) -> (BuildXy, BuildXy) {
     match side {
-        Side::North => (varying, rect.y),
-        Side::East => (rect.right(), varying),
-        Side::South => (varying, rect.bottom()),
-        Side::West => (rect.x, varying),
+        Side::North => (varying, rect.min_y),
+        Side::East => (rect.max_x, varying),
+        Side::South => (varying, rect.max_y),
+        Side::West => (rect.min_x, varying),
     }
 }
 
+fn unit_wall_bounds(rect: BuildRect, side: Side) -> (BuildXy, BuildXy) {
+    match side {
+        Side::North | Side::South => (rect.min_x, rect.max_x),
+        Side::East | Side::West => (rect.min_y, rect.max_y),
+    }
+}
+
+/// Tile-space wall bounds used during planning before any door is carved.
 fn wall_bounds(rect: TileRect, side: Side) -> (i32, i32) {
     match side {
         Side::North | Side::South => (rect.x, rect.right()),
@@ -2570,8 +2623,13 @@ fn wall_bounds(rect: TileRect, side: Side) -> (i32, i32) {
     }
 }
 
-fn tile_point(tile: (i32, i32)) -> Result<(BuildXy, BuildXy), GenerateError> {
-    Ok((scale_tile(tile.0)?, scale_tile(tile.1)?))
+fn checked_build_rect(rect: TileRect) -> Result<BuildRect, GenerateError> {
+    Ok(BuildRect {
+        min_x: scale_tile(rect.x)?,
+        min_y: scale_tile(rect.y)?,
+        max_x: scale_tile(rect.right())?,
+        max_y: scale_tile(rect.bottom())?,
+    })
 }
 
 fn scale_tile(tile: i32) -> Result<BuildXy, GenerateError> {
@@ -2758,7 +2816,11 @@ struct Room {
 }
 
 struct Corridor {
-    rect: TileRect,
+    /// Whole-tile planning footprint, used for layout checks before carving.
+    plan_rect: TileRect,
+    /// Exact Build-unit footprint written to the map. Starts tile-aligned and
+    /// loses `DOOR_DEPTH_UNITS` from the end where a thin door is carved.
+    emitted: BuildRect,
     openings: [Vec<Opening>; 4],
     /// The room pair this corridor connects. Used for height blending and
     /// door/key planning.
@@ -2771,8 +2833,11 @@ struct Corridor {
 }
 
 /// One door sector carved from a corridor end at a room connection.
+///
+/// Stored in Build units because its depth is `DOOR_DEPTH_UNITS` (64), a
+/// sub-tile slice; the width across the passage remains 2 tiles.
 struct Door {
-    rect: TileRect,
+    rect: BuildRect,
     openings: [Vec<Opening>; 4],
     floor_pixels: i32,
     lock: Option<DoorLockInfo>,
@@ -2986,14 +3051,14 @@ mod tests {
         assert_eq!(with_loops.edges.len(), 11, "9 tree edges + 2 loops");
         assert!(connected(&with_loops));
         for corridor in &with_loops.corridors {
-            assert!(corridor.rect.w == DOOR_TILES || corridor.rect.h == DOOR_TILES);
+            assert!(corridor.plan_rect.w == DOOR_TILES || corridor.plan_rect.h == DOOR_TILES);
             for room in &with_loops.rooms {
-                assert!(!corridor.rect.interior_overlaps(room.rect));
+                assert!(!corridor.plan_rect.interior_overlaps(room.rect));
             }
         }
         for (index, corridor) in with_loops.corridors.iter().enumerate() {
             for other in &with_loops.corridors[index + 1..] {
-                assert!(!corridor.rect.interior_overlaps(other.rect));
+                assert!(!corridor.plan_rect.interior_overlaps(other.plan_rect));
             }
         }
     }
@@ -3324,12 +3389,7 @@ mod tests {
 
     #[test]
     fn an_east_door_reuses_the_three_piece_split() {
-        let rect = TileRect {
-            x: 0,
-            y: 0,
-            w: 8,
-            h: 8,
-        };
+        let rect = BuildRect::from_tiles(0, 0, 8, 8);
         let mut openings = no_openings();
         openings[Side::East.index()].push(Opening {
             start: 3,
@@ -3344,5 +3404,65 @@ mod tests {
         assert_eq!(walls[2].at.1.get(), 3 * TILE_XY);
         assert!(walls[1].portal_id.is_none());
         assert!(walls[3].portal_id.is_none());
+    }
+
+    /// Bounding box width/height of a sector in Build units.
+    fn sector_extent(map: &Map, sector_index: usize) -> (i32, i32) {
+        let sector = &map.sectors[sector_index];
+        let start = sector.wallptr as usize;
+        let end = start + sector.wallnum as usize;
+        let mut min_x = i32::MAX;
+        let mut min_y = i32::MAX;
+        let mut max_x = i32::MIN;
+        let mut max_y = i32::MIN;
+        for wall in &map.walls[start..end] {
+            min_x = min_x.min(wall.x.get());
+            min_y = min_y.min(wall.y.get());
+            max_x = max_x.max(wall.x.get());
+            max_y = max_y.max(wall.y.get());
+        }
+        (max_x - min_x, max_y - min_y)
+    }
+
+    fn assert_thin_doors(map: &Map, context: &str) {
+        let door_tiles = DOOR_TILES * TILE_XY;
+        let mut doors = 0usize;
+        for (index, sector) in map.sectors.iter().enumerate() {
+            if (sector.lotag & 0xff) != ST_CEILING_DOOR {
+                continue;
+            }
+            doors += 1;
+            let (w, h) = sector_extent(map, index);
+            assert!(
+                (w == DOOR_DEPTH_UNITS && h == door_tiles)
+                    || (h == DOOR_DEPTH_UNITS && w == door_tiles),
+                "{context}: door sector {index} extent {w}x{h} is not {DOOR_DEPTH_UNITS} deep x {door_tiles} wide"
+            );
+            // Every wall stays a positive integer Build-coordinate segment.
+            let start = sector.wallptr as usize;
+            let end = start + sector.wallnum as usize;
+            for wall_index in start..end {
+                let wall = &map.walls[wall_index];
+                let next = &map.walls[wall.point2 as usize];
+                let length =
+                    (next.x.get() - wall.x.get()).abs() + (next.y.get() - wall.y.get()).abs();
+                assert!(
+                    length > 0,
+                    "{context}: door wall {wall_index} has zero length"
+                );
+            }
+        }
+        assert!(doors > 0, "{context}: generated map must contain doors");
+    }
+
+    #[test]
+    fn every_generated_door_is_thin_across_seeds() {
+        for seed in [0u64, 1, 2, 7, 42, 99] {
+            for loops in [0u32, 2] {
+                let map = generate(&params(seed, 10, loops, 6, 10))
+                    .unwrap_or_else(|err| panic!("seed {seed} loops {loops}: {err}"));
+                assert_thin_doors(&map, &format!("seed {seed} loops {loops}"));
+            }
+        }
     }
 }
