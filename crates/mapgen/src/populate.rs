@@ -511,8 +511,8 @@ pub(crate) fn populate_planned(
             continue;
         }
         debug_assert!(
-            area.floor_z.get() - area.ceiling_z.get() >= 80 << 8,
-            "walkable area clearance must stay >= 80 px"
+            area.floor_z.get() - area.ceiling_z.get() >= 192 << 8,
+            "walkable area clearance must stay >= 192 px"
         );
         let floor_z = area.floor_z;
         let is_corridor = area.room.is_none();
@@ -1179,8 +1179,8 @@ mod tests {
             rect: rect(0, 0, w, h),
             portals: Vec::new(),
             room: Some(0),
-            floor_z: ScaledZ::from_pixels(64),
-            ceiling_z: ScaledZ::from_pixels(-64),
+            floor_z: ScaledZ::from_pixels(128),
+            ceiling_z: ScaledZ::from_pixels(-128),
             door: false,
         }
     }
@@ -1232,7 +1232,7 @@ mod tests {
             weight: 1.0,
             clearance: 256,
             blocking,
-            tile_height: None,
+            tile_height: Some(64),
             room_types,
             shareware: crate::catalog::Shareware::Unknown,
             reviewed: false,
@@ -1382,7 +1382,7 @@ mod tests {
 
     #[test]
     fn placement_keeps_clear_of_walls_sprites_and_doorways() {
-        let floor = ScaledZ::from_pixels(64);
+        let floor = ScaledZ::from_pixels(128);
         let mut area = one_room_area(8, 8);
         // Doorway on the west wall, 2 tiles centered: y 3..5.
         area.portals.push(Portal {
@@ -1555,10 +1555,13 @@ mod tests {
         );
         decor.tile_height = Some(125);
         assert!(!decor_fits(&decor, room_clearance), "125 + 4 > 128");
-        // Omitted tile_height falls back to the conservative 64 px default.
+        // Omitted tile_height falls back to the conservative 512 px default,
+        // which does not fit any generated room (max 320 px).
         decor.tile_height = None;
-        assert!(decor_fits(&decor, 68i64 << 8));
-        assert!(!decor_fits(&decor, 67i64 << 8));
+        assert_eq!(decor.effective_tile_height(), 512);
+        assert!(decor_fits(&decor, 516i64 << 8));
+        assert!(!decor_fits(&decor, 515i64 << 8));
+        assert!(!decor_fits(&decor, 320i64 << 8));
     }
 
     #[test]

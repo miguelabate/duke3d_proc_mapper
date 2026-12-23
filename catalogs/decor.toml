@@ -8,6 +8,7 @@ placement = "scatter"
 weight = 5
 clearance = 256
 blocking = true
+tile_height = 127
 shareware = "unknown"
 reviewed = false
-source = "names.h:262"
+source = "names.h:262; TILES000.ART tile 908 tilesiz.y=127 (local DUKE3D.GRP, not committed; picanm.yofs=1)"

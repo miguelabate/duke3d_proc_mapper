@@ -392,10 +392,13 @@ impl fmt::Display for KeyColor {
 
 /// Conservative fallback when a decor entry omits `tile_height`.
 ///
-/// The loader warns so tall decor (such as `TREE1`) is flagged for review;
-/// `init-catalog --art` can fill the real ART height from user-supplied ART
-/// headers. Generator policy, recorded in `docs/decisions.md`.
-pub const DEFAULT_DECOR_TILE_HEIGHT: u32 = 64;
+/// The loader still warns so tall decor is flagged for review, but 512 ART
+/// pixels is the tallest `tilesiz[picnum].y` observed in the local Duke3D
+/// `TILES000..019.ART` files (tile 78, recorded in `docs/verify.md`). With the
+/// largest generated room at 320 px, an unknown-height decor entry will not
+/// fit any sector and is skipped instead of clipping through a ceiling.
+/// Generator policy, recorded in `docs/decisions.md`.
+pub const DEFAULT_DECOR_TILE_HEIGHT: u32 = 512;
 
 /// Where a decor sprite is placed inside a room. Placement itself is milestone 7.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

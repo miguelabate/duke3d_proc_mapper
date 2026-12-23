@@ -1224,6 +1224,57 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn unknown_height_fallback_rejects_a_clipping_decor_sprite() {
+        // Same 1024x1024 room as the clearance test. A decor sprite whose
+        // catalog row omitted tile_height gets the 512 px fallback in both
+        // placement and validation; with yrepeat 64 it cannot fit a 64 px
+        // room, so the validator must reject it.
+        let floor_z = ScaledZ::from_pixels(32);
+        let mut map = Map {
+            version: MAP_VERSION,
+            start: PlayerStart {
+                x: BuildXy::new(512),
+                y: BuildXy::new(512),
+                z: ScaledZ::new(0),
+                angle: BuildAngle::canonical(0).unwrap(),
+                sector: 0,
+            },
+            sectors: vec![sector(4)],
+            walls: vec![
+                wall(0, 0, 1),
+                wall(1024, 0, 2),
+                wall(1024, 1024, 3),
+                wall(0, 1024, 0),
+            ],
+            sprites: vec![exit::sprite_at(
+                BuildXy::new(512),
+                BuildXy::new(512),
+                floor_z,
+                0,
+                0,
+            )],
+        };
+        let mut decor = map.sprites[0];
+        decor.x = BuildXy::new(200);
+        decor.y = BuildXy::new(200);
+        decor.picnum = PicNum::new(908);
+        decor.cstat = 0;
+        decor.yrepeat = 64;
+        decor.z = floor_z;
+        map.sprites.push(decor);
+        let mut heights = BTreeMap::new();
+        heights.insert(908i16, crate::catalog::DEFAULT_DECOR_TILE_HEIGHT);
+        let context = ValidationContext {
+            tile_heights: Some(&heights),
+            ..ValidationContext::default()
+        };
+        assert!(matches!(
+            validate_with_context(&map, &context),
+            Err(ValidationError::SpriteCeilingClearance { sprite: 1, .. })
+        ));
+    }
+
     fn locked_door_map(key_in_start: bool, exit_in_start_room: bool) -> Map {
         let floor = ScaledZ::from_pixels(32);
         let ceiling = ScaledZ::from_pixels(-32);

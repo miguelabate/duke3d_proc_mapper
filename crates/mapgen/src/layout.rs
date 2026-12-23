@@ -124,17 +124,11 @@ fn generate_impl(params: &GenerateParams, catalog: Option<&Catalog>) -> Result<M
     let plan = plan_features(&mut layout, params, catalog, &mut rng)?;
     let map = emit_map(&layout, &plan, catalog, params, &mut rng)?;
     // Collect known ART heights from the catalog's decor rows. Entries without
-    // `tile_height` use the same conservative default placement used, so the
-    // validator enforces what placement planned for.
-    let tile_heights: Option<std::collections::BTreeMap<i16, u32>> = catalog.map(|catalog| {
-        let mut heights = std::collections::BTreeMap::new();
-        for decor in &catalog.decor {
-            heights
-                .entry(decor.picnum.get())
-                .or_insert_with(|| decor.effective_tile_height());
-        }
-        heights
-    });
+    // `tile_height` use the same conservative fallback placement used
+    // (`Decor::effective_tile_height`), so the validator enforces exactly what
+    // placement planned for, including unknown-height decor.
+    let tile_heights: Option<std::collections::BTreeMap<i16, u32>> =
+        catalog.map(catalog_tile_heights);
     let key_picnums: Vec<i16> = catalog
         .map(|catalog| {
             let mut picnums: Vec<i16> = catalog
@@ -158,6 +152,23 @@ fn generate_impl(params: &GenerateParams, catalog: Option<&Catalog>) -> Result<M
     };
     validate::validate_with_context(&map, &context)?;
     Ok(map)
+}
+
+/// ART-height facts for the validator, keyed by sprite picnum.
+///
+/// This is the single source shared by placement and validation: each decor
+/// row contributes `effective_tile_height()`, which is its reviewed ART
+/// height or the conservative fallback when `tile_height` is absent. Keeping
+/// the fallback in one place means an unknown-height decor entry cannot be
+/// approved by placement and then ignored by the validator.
+fn catalog_tile_heights(catalog: &Catalog) -> std::collections::BTreeMap<i16, u32> {
+    let mut heights = std::collections::BTreeMap::new();
+    for decor in &catalog.decor {
+        heights
+            .entry(decor.picnum.get())
+            .or_insert_with(|| decor.effective_tile_height());
+    }
+    heights
 }
 
 fn build_layout(params: &GenerateParams, rng: &mut ChaCha8Rng) -> Result<Layout, GenerateError> {
@@ -201,16 +212,18 @@ fn build_layout(params: &GenerateParams, rng: &mut ChaCha8Rng) -> Result<Layout,
     Ok(layout)
 }
 
-/// Deterministic floor and ceiling variation (milestone 8).
+/// Deterministic floor and ceiling variation (milestone 8, revised after the
+/// M8 playtest).
 ///
 /// Every room gets a floor offset in `-8..=8` editor pixels (in 4-pixel steps)
-/// and a clearance of 96, 112, 128, or 144 pixels. The start room stays at the
-/// default 128-pixel height and base floor elevation, matching the documented
-/// default and the hand-built maps. A corridor's floor is the midpoint of its
-/// endpoint rooms' floors, so every portal step is at most 8 pixels: well
-/// under Duke's verified `autostep` of 20 pixels (`premap.cpp` 681-682) and
-/// inside our conservative 16-pixel policy limit. Clearances never drop below
-/// `80 << 8` (SPEC.md 11.8). See `docs/decisions.md`.
+/// and a clearance of 192, 224, 256, 288, or 320 pixels. The start room stays
+/// at the default 256-pixel height and base floor elevation, matching the
+/// documented default and the hand-built maps. A corridor's floor is the
+/// midpoint of its endpoint rooms' floors, so every portal step is at most 8
+/// pixels: well under Duke's verified `autostep` of 20 pixels (`premap.cpp`
+/// 681-682) and inside our conservative 16-pixel policy limit. Corridor
+/// clearances vary from 192 to 256 pixels. Clearances never drop below
+/// `192 << 8` (SPEC.md 11.8). See `docs/decisions.md`.
 fn assign_heights(layout: &mut Layout, rng: &mut ChaCha8Rng) -> Result<(), GenerateError> {
     if layout.rooms.is_empty() {
         return Err(GenerateError::Internal("layout has no rooms".to_string()));
@@ -225,7 +238,7 @@ fn assign_heights(layout: &mut Layout, rng: &mut ChaCha8Rng) -> Result<(), Gener
         // Two draws per non-start room: 4-pixel floor step and clearance.
         let floor_step = rng.gen_range(-2i32..=2);
         let floor_pixels = base_floor + floor_step * 4;
-        let clearance_choices = [96i32, 112, 128, 144];
+        let clearance_choices = [192i32, 224, 256, 288, 320];
         let clearance_pixels = clearance_choices[rng.gen_range(0..clearance_choices.len())];
         debug_assert!(clearance_pixels >= MIN_CLEARANCE_PIXELS);
         room.floor_pixels = floor_pixels;
@@ -243,7 +256,8 @@ fn assign_heights(layout: &mut Layout, rng: &mut ChaCha8Rng) -> Result<(), Gener
             )));
         }
         // Corridor clearances also vary but stay at or above the minimum.
-        let clearance_choices = [88i32, 96, 104, 112];
+        // Decor can be placed in corridors, so they get the same 192 px floor.
+        let clearance_choices = [192i32, 224, 256];
         let clearance_pixels = clearance_choices[rng.gen_range(0..clearance_choices.len())];
         corridor.floor_pixels = floor_pixels;
         corridor.clearance_pixels = clearance_pixels;
@@ -2947,8 +2961,8 @@ mod tests {
                 assert_eq!(clearance, 0, "a closed ST_20 door has ceilingz == floorz");
             } else {
                 assert!(
-                    clearance >= 80 << 8,
-                    "clearance {clearance} is below the 80 << 8 minimum"
+                    clearance >= 192 << 8,
+                    "clearance {clearance} is below the 192 << 8 minimum"
                 );
                 clearance_values.insert(clearance);
             }
@@ -3027,8 +3041,8 @@ mod tests {
         assert_ne!(map.sprites[0].picnum.get(), 1405, "no APLAYER sprite");
         assert_eq!(map.start.sector, 0);
         assert_eq!(map.start.angle.get(), 0);
-        // The start room stays at the default 128-pixel height and base floor.
-        assert_eq!(map.start.z, ScaledZ::from_pixels(24));
+        // The start room stays at the default 256-pixel height and base floor.
+        assert_eq!(map.start.z, ScaledZ::from_pixels(88));
         let start_sector = &map.sectors[0];
         let points = (start_sector.wallptr as usize
             ..start_sector.wallptr as usize + start_sector.wallnum as usize)
@@ -3044,8 +3058,8 @@ mod tests {
                 assert_eq!(clearance, 0);
             } else {
                 assert!(
-                    clearance >= 80 << 8,
-                    "walkable clearance must stay >= 80 px, got {clearance}"
+                    clearance >= 192 << 8,
+                    "walkable clearance must stay >= 192 px, got {clearance}"
                 );
                 assert_eq!(sector.lotag, 0);
             }
@@ -3122,6 +3136,45 @@ mod tests {
         // Difficulty is not a library input. The bytes above are the map the
         // CLI writes for seed 1 / 10 rooms / 2 loops / default room size.
         let _ = MIN_ROOM_TILES;
+    }
+
+    #[test]
+    fn catalog_tile_heights_includes_the_unknown_decor_fallback() {
+        use crate::catalog::{Decor, Placement, Shareware};
+        use crate::units::PicNum;
+
+        let catalog = Catalog {
+            themes: Vec::new(),
+            enemies: Vec::new(),
+            pickups: Vec::new(),
+            decor: vec![Decor {
+                name: "UNKNOWN".to_string(),
+                picnum: PicNum::new(900),
+                group: "test".to_string(),
+                placement: Placement::Scatter,
+                weight: 1.0,
+                clearance: 256,
+                blocking: false,
+                tile_height: None,
+                room_types: Vec::new(),
+                shareware: Shareware::Unknown,
+                reviewed: false,
+                source: None,
+            }],
+            rooms: crate::catalog::default_room_budgets(),
+            warnings: Vec::new(),
+            selected_theme: None,
+        };
+        let heights = catalog_tile_heights(&catalog);
+        assert_eq!(
+            heights.get(&900),
+            Some(&crate::catalog::DEFAULT_DECOR_TILE_HEIGHT),
+            "the validator must receive the same fallback placement used"
+        );
+        assert_eq!(
+            crate::catalog::DEFAULT_DECOR_TILE_HEIGHT, 512,
+            "unknown-height decor must not fit any generated room (max 320 px)"
+        );
     }
 
     #[test]

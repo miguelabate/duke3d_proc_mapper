@@ -44,8 +44,8 @@ fn generate_with_the_shipped_catalog_populates_the_map() {
         "the theme-application summary should be printed: {stderr}"
     );
     assert!(
-        stderr.contains("tile_height"),
-        "decor without tile_height should be warned about: {stderr}"
+        !stderr.contains("tile_height"),
+        "shipped TREE1 has a verified tile_height now: {stderr}"
     );
     let written = std::fs::read(&out).expect("read generated map");
     let map = mapgen::Map::read_bytes(&written).expect("generated map parses");
@@ -61,6 +61,72 @@ fn generate_with_the_shipped_catalog_populates_the_map() {
         golden.as_slice(),
         "a populated map differs from the no-catalog fixture golden"
     );
+}
+
+#[test]
+fn missing_tile_height_warns_and_skips_unknown_tall_decor() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("catalog_missing_tile_height");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp catalog");
+    for name in [
+        "themes.toml",
+        "enemies.toml",
+        "pickups.toml",
+        "decor.toml",
+        "names.resolved.toml",
+    ] {
+        std::fs::copy(catalogs_dir().join(name), dir.join(name))
+            .unwrap_or_else(|err| panic!("copy {name}: {err}"));
+    }
+    let decor_path = dir.join("decor.toml");
+    let decor = std::fs::read_to_string(&decor_path)
+        .expect("read decor")
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("tile_height"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&decor_path, decor).expect("write decor without tile_height");
+    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("missing_tile_height.map");
+    let output = Command::new(bin_path())
+        .args([
+            "generate",
+            "--seed",
+            "1",
+            "--rooms",
+            "10",
+            "--loops",
+            "2",
+            "--difficulty",
+            "3",
+            "--decor",
+            "1.0",
+            "--keys",
+            "--secrets",
+            "1",
+            "--catalog",
+        ])
+        .arg(&dir)
+        .args(["--out"])
+        .arg(&out)
+        .output()
+        .expect("spawn generate");
+    assert!(
+        output.status.success(),
+        "generate with missing tile_height failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8(output.stderr).expect("stderr utf-8");
+    assert!(
+        stderr.contains("tile_height") && stderr.contains("512"),
+        "missing tile_height must warn and name the fallback: {stderr}"
+    );
+    let map = mapgen::Map::read_bytes(&std::fs::read(&out).expect("read map"))
+        .expect("generated map parses");
+    assert!(
+        map.sprites.iter().all(|sprite| sprite.picnum.get() != 908),
+        "unknown-height TREE1 must be skipped, not placed clipping"
+    );
+    mapgen::validate(&map).expect("generated map validates");
 }
 
 #[test]

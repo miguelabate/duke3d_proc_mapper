@@ -152,7 +152,7 @@ fn build_two_rooms() -> Result<Map, TwoRoomsError> {
     let ceiling_z = ScaledZ::from_pixels(-DEFAULT_HALF_HEIGHT_PIXELS);
     let floor_z = ScaledZ::from_pixels(DEFAULT_HALF_HEIGHT_PIXELS);
     // Same standing camera as the milestone 1 room: floor minus Duke's
-    // floorzoffset. All three sectors share the 128-pixel default height, so
+    // floorzoffset. All three sectors share the 256-pixel default height, so
     // the step across a portal is 0. Height variation across rooms/corridors
     // is applied by the seeded layout generator, not this hand-built map.
     let start_z = ScaledZ::from_pixels(DEFAULT_HALF_HEIGHT_PIXELS - STANDING_OFFSET_PIXELS);
@@ -346,7 +346,7 @@ mod tests {
         assert_eq!(map.start.x.get(), 4096);
         assert_eq!(map.start.y.get(), 4096);
         assert_eq!(map.start.angle.get(), 0);
-        assert_eq!(map.start.z, ScaledZ::from_pixels(24));
+        assert_eq!(map.start.z, ScaledZ::from_pixels(88));
 
         assert_eq!(map.sectors[0].wallptr, 0);
         assert_eq!(map.sectors[0].wallnum, 6);
@@ -356,12 +356,12 @@ mod tests {
         assert_eq!(map.sectors[2].wallnum, 6);
 
         for sector in &map.sectors {
-            assert_eq!(sector.ceiling_z, ScaledZ::from_pixels(-64));
-            assert_eq!(sector.floor_z, ScaledZ::from_pixels(64));
+            assert_eq!(sector.ceiling_z, ScaledZ::from_pixels(-128));
+            assert_eq!(sector.floor_z, ScaledZ::from_pixels(128));
             assert_eq!(
                 sector.floor_z.get() - sector.ceiling_z.get(),
-                128 << 8,
-                "default room height is 128 editor pixels"
+                256 << 8,
+                "default room height is 256 editor pixels"
             );
             assert_eq!(sector.ceiling_picnum, BRICK);
             assert_eq!(sector.floor_picnum, BRICK);

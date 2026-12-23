@@ -772,7 +772,7 @@ fn shipped_catalog_loads_strict_and_warns_that_it_is_unreviewed() {
 }
 
 #[test]
-fn missing_decor_tile_height_warns_and_uses_the_64px_fallback() {
+fn missing_decor_tile_height_warns_and_uses_the_512px_fallback() {
     let mut texts = ok_texts();
     texts.decor = "\
 [[decor]]
@@ -789,7 +789,7 @@ reviewed = true
     let decor = &catalog.decor[0];
     assert_eq!(decor.tile_height, None);
     assert_eq!(decor.effective_tile_height(), DEFAULT_DECOR_TILE_HEIGHT);
-    assert_eq!(decor.effective_tile_height(), 64);
+    assert_eq!(decor.effective_tile_height(), 512);
     let warnings = catalog
         .warnings
         .iter()
@@ -798,7 +798,7 @@ reviewed = true
         .join("\n");
     assert!(warnings.contains("tile_height"), "{warnings}");
     assert!(warnings.contains("TREE1"), "{warnings}");
-    assert!(warnings.contains("64"), "{warnings}");
+    assert!(warnings.contains("512"), "{warnings}");
 }
 
 #[test]

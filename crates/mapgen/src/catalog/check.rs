@@ -1616,9 +1616,10 @@ fn emit_pickup_rules(
 }
 
 /// Warn whenever a decor entry omits `tile_height`. The generator falls back
-/// to a conservative 64 px height, which is too short for tall props such as
-/// `TREE1`; the warning asks the human reviewer to fill it from ART headers
-/// (`init-catalog --art`) or review the tile in Mapster32.
+/// to the 512 px conservative ceiling, so an unknown-height entry is skipped
+/// instead of risking a ceiling clip; the warning asks the human reviewer to
+/// fill the real height from ART headers (`init-catalog --art`) or review the
+/// tile in Mapster32.
 fn emit_decor_tile_height_warnings(decor: &[&Accepted<Decor>], path: &str, sink: &mut Sink) {
     for entry in decor {
         if entry.value.tile_height.is_none() {

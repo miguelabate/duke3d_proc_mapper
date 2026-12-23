@@ -306,3 +306,80 @@ fn catalog_population_does_not_change_the_no_catalog_path() {
     assert_eq!(plain.sectors, populated.sectors);
     assert_eq!(plain.walls, populated.walls);
 }
+
+/// Regression for the M8 playtest: TREE1 clipped through ceilings because the
+/// catalog had no `tile_height` and the 64 px fallback approved it in short
+/// rooms/corridors. TREE1's real ART size is 118x127 (`TILES000.ART`, local
+/// DUKE3D.GRP, recorded in docs/verify.md) with `picanm.yofs = 1`; at the
+/// editor yrepeat 64 its rendered top is `z - (127 + 1) * 64 * 4` stored
+/// units (`spriteheightofsptr` + `setup_globals_sprite1`).
+#[test]
+fn placed_decor_never_pokes_above_its_sector_ceiling_with_the_shipped_catalog() {
+    const TREE1: i16 = 908;
+    const TREE1_HEIGHT_PX: i64 = 127;
+    const TREE1_YOFS: i64 = 1;
+
+    let catalog = shipped_catalog();
+    let decor_picnums: std::collections::BTreeSet<i16> = catalog
+        .decor
+        .iter()
+        .map(|decor| decor.picnum.get())
+        .collect();
+    let mut placed_decor = 0usize;
+    for seed in 0..6u64 {
+        for difficulty in 1..=5u8 {
+            let params = GenerateParams::try_new_with_population(
+                seed, 10, 2, 6, 10, difficulty, None, None, None,
+            )
+            .expect("valid params")
+            .with_features(true, 1);
+            let map = generate_with_catalog(&params, &catalog)
+                .unwrap_or_else(|err| panic!("seed {seed} d{difficulty}: {err}"));
+            for sprite in &map.sprites {
+                if !decor_picnums.contains(&sprite.picnum.get()) {
+                    continue;
+                }
+                assert_eq!(
+                    sprite.picnum.get(),
+                    TREE1,
+                    "shipped catalog only has TREE1 decor"
+                );
+                assert_eq!(sprite.cstat & 128, 0, "decor is floor-anchored");
+                let rendered = (TREE1_HEIGHT_PX + TREE1_YOFS)
+                    * i64::from(sprite.yrepeat)
+                    * 4;
+                let top = i64::from(sprite.z.get()) - rendered;
+                let sector = &map.sectors[sprite.sectnum as usize];
+                assert!(
+                    top >= i64::from(sector.ceiling_z.get()),
+                    "seed {seed} d{difficulty}: decor top {top} pokes above ceiling {} in sector {}",
+                    sector.ceiling_z.get(),
+                    sprite.sectnum
+                );
+                placed_decor += 1;
+            }
+        }
+    }
+    assert!(placed_decor > 0, "the regression must actually exercise decor");
+}
+
+#[test]
+fn missing_decor_tile_height_uses_the_safe_fallback_and_never_clips() {
+    let mut catalog = shipped_catalog();
+    catalog.decor[0].tile_height = None;
+    assert_eq!(
+        catalog.decor[0].effective_tile_height(),
+        mapgen::catalog::DEFAULT_DECOR_TILE_HEIGHT
+    );
+    let params = GenerateParams::try_new_with_population(
+        1, 10, 2, 6, 10, 3, None, None, Some(1.0),
+    )
+    .unwrap()
+    .with_features(true, 1);
+    let map = generate_with_catalog(&params, &catalog).expect("unknown decor is skipped");
+    assert!(
+        map.sprites.iter().all(|sprite| sprite.picnum.get() != 908),
+        "unknown-height TREE1 must not be placed while the fallback cannot fit"
+    );
+    validate(&map).expect("map still validates");
+}
