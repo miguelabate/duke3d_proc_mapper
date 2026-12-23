@@ -495,22 +495,22 @@ are recorded in `docs/decisions.md`.
 
 | What | Source | Conclusion |
 |---|---|---|
-| Standing player height | `source/duke3d/src/player.h` line 43: `PHEIGHT (38<<8)`; `premap.cpp` line 664 `spritezoffset = 38<<8` | Duke is 38 editor pixels tall. A 128-pixel default room leaves ample headroom; the minimum walkable clearance is `80<<8` (SPEC.md 11.8). |
-| Camera / standing offset | `premap.cpp` line 660 `floorzoffset = 40<<8` | Player start z is sector floor minus 40 editor pixels. With the new default floor `+64<<8`, start z is `+24<<8`. |
+| Standing player height | `source/duke3d/src/player.h` line 43: `PHEIGHT (38<<8)`; `premap.cpp` line 664 `spritezoffset = 38<<8` | Duke is 38 editor pixels tall. After the M8 playtest the default room height is 256 pixels and the minimum walkable clearance is `192<<8` (SPEC.md 11.8). |
+| Camera / standing offset | `premap.cpp` line 660 `floorzoffset = 40<<8` | Player start z is sector floor minus 40 editor pixels. With the post-playtest default floor `+128<<8`, start z is `+88<<8`. |
 | Standing auto-step | `premap.cpp` lines 681-682: `autostep = 20<<8`, `autostep_sbw = 4<<8`; `player.cpp` lines 5062-5065 choose `stepHeight` | Walk-up limit is 20 editor pixels (4 crouched). Generated floor variation stays within a conservative 16-pixel policy cap (actual adjacent steps at most 8 pixels). |
 | What movement passes to clip | `player.cpp` lines 5772-5775: `clipmove(..., clipdist, (4<<8), stepHeight, CLIPMASK0)` | Ceiling tolerance passed to the clipper is 4 editor pixels. |
-| Curb/ceiling clip test | `source/build/include/clip.h` line 20 `CLIPCURBHEIGHT (1<<8)`; `source/build/src/clip.cpp` lines 851-860 | Floor/ceiling steps of 1 stored pixel or less do not clip; our 80+ pixel sector clearances keep the player well inside the opening. |
+| Curb/ceiling clip test | `source/build/include/clip.h` line 20 `CLIPCURBHEIGHT (1<<8)`; `source/build/src/clip.cpp` lines 851-860 | Floor/ceiling steps of 1 stored pixel or less do not clip; our 192+ pixel sector clearances keep the player well inside the opening. |
 | Jump motion | `player.cpp` lines 5572-5574 reduce `vel.z` by `sintable[...] / 12` while `jumping_counter` advances | Not a single stored jump height; not used as a generation limit (recorded here so it is not invented). |
-| Crush/ceiling guard | `player.cpp` lines 4939-4940: `ceilingz + (18<<8)` | 18-pixel minimum crush check; our 80-pixel minimum clearance is far above it. |
+| Crush/ceiling guard | `player.cpp` lines 4939-4940: `ceilingz + (18<<8)` | 18-pixel minimum crush check; our 192-pixel minimum clearance is far above it. |
 
 ### Sprite world height and ceiling fit
 
 | What | Source | Conclusion |
 |---|---|---|
-| Sprite height formula | `source/build/src/engine.cpp` lines 12585-12603 `spriteheightofsptr`; line 12590: `hei = (tilesiz[picnum].y*yrepeat)<<2` | Rendered height in stored z-units is `tile_height * yrepeat * 4`. With the editor default `yrepeat = 64`, one ART pixel contributes 256 stored z-units (one editor pixel). |
-| Vertical centering bit | `engine.cpp` lines 12594-12595: `if (spr->cstat&128) zofs = hei>>1`; draw setup lines 5389-5396 spans `z - hei` to `z` when clear, or `z - hei/2` to `z + hei/2` when set | Floor-anchored decor (`cstat & 128 == 0`, `z = floorz`) has rendered top `z - tile_height * yrepeat * 4`. Centered sprites have top `z - height/2`. The validator checks both forms. |
+| Sprite height formula | `source/build/src/engine.cpp` lines 12585-12603 `spriteheightofsptr`; line 12590: `hei = (tilesiz[picnum].y*yrepeat)<<2`; line 12600 subtracts `picanm[picnum].yofs*yrepeat<<2` when `alsotileyofs` is set | Rendered height in stored z-units is `tile_height * yrepeat * 4`; the per-tile y offset shifts the top up by `yofs * yrepeat * 4`. With the editor default `yrepeat = 64`, one ART pixel contributes 256 stored z-units (one editor pixel). |
+| Vertical centering bit | `engine.cpp` lines 12594-12595: `if (spr->cstat&128) zofs = hei>>1`; draw setup lines 5389-5396 spans `z - hei` to `z` when clear, or `z - hei/2` to `z + hei/2` when set | Floor-anchored decor (`cstat & 128 == 0`, `z = floorz`) has rendered top `z - tile_height * yrepeat * 4` (minus any `picanm.yofs` shift). Centered sprites have top `z - height/2`. The validator checks the height and centering forms; the 4 px margin covers `TREE1`'s verified 1 px `yofs`. |
 | Decor fit rule | SPEC.md section 7 / 11.8 | Require `rendered_height + (4<<8) <= floor_z - ceiling_z`. The 4-pixel margin is generator policy; unfit entries are skipped, never rescaled. |
-| Omitted `tile_height` fallback | SPEC.md section 11.8 | Conservative 64 ART-pixel default; catalog loader warns so tall decor (`TREE1`) is flagged for review. |
+| Omitted `tile_height` fallback | SPEC.md section 11.8; local ART facts below | Conservative 512 ART-pixel default (max observed `tilesiz.y` in local `TILES*.ART`); catalog loader still warns. Unknown-height decor cannot fit the 320 px max generated room, so it is skipped instead of clipping. `TREE1` has verified `tile_height = 127`. |
 
 ### Build ART v1 header (`init-catalog --art`)
 
@@ -531,7 +531,7 @@ are recorded in `docs/decisions.md`.
 | Opening/closing behavior | `source/duke3d/src/sector.cpp` lines 859-891: without bit 15, ceiling animates to `nextsectorneighborz(..., ceilingz, -1, -1)`; with bit 15 it animates back to `floorz` (or SE_9 target); bit 15 toggles | Opening raises the ceiling to the neighboring ceiling (engine.cpp `nextsectorneighborz` lines 12648-12682). Clicking use toggles it. |
 | Use interaction | `sector.cpp` `isanearoperator` lines 199-217 includes ST_20; `P_CheckSectors` lines 3598-3608 operates a near ST sector with use unless locked or an ACTIVATOR/MASTERSWITCH is present | Basic ST_20 doors need no companion sprite; the `ACTIVATOR`/`MASTERSWITCH` check is only a guard when one exists. |
 | Lock bit blocks direct use | `sector.cpp` lines 3431-3432 and 3598: if `sector.lotag & 16384`, use is refused | Locked doors rely on `ACTIVATORLOCKED` (below), not a separate lock lotag field. |
-| Door face texture | `source/build/src/engine.cpp` lines 4710-4715 (`setup_globals_wall1(wal, wal->picnum)` for upper wall) and lines 4823-4828 (lower wall) | When the door sector is closed (`ceilingz == floorz`), the room/corridor portal wall's `picnum` fills the opening. Both sides of each door portal therefore get the theme `door_tile`; solid door side walls keep the theme wall tile. |
+| Door face texture | `source/build/src/engine.cpp` lines 4710-4715 (`setup_globals_wall1(wal, wal->picnum)` for upper wall) and lines 4823-4828 (lower wall); `DOORTILE1` 152 at `names.h:100`, `CheckDoorTile` at `sector.cpp:148-176` | When the door sector is closed (`ceilingz == floorz`), the portal wall's `picnum` fills the opening. Door faces and the door-sector jamb walls now use `DOORTILE1` (152) by default, or the theme `door_tile` when distinct; normal walls keep their wall tile. |
 | Portal cstat | Milestone 2 section above (`clip.cpp`; `buildtypes.h`) | Door portal walls keep `cstat` 0; solid side walls use the blocking bits. |
 
 ### Keys, keycards, and locked doors
@@ -540,7 +540,7 @@ are recorded in `docs/decisions.md`.
 |---|---|---|
 | Engine picnums | `source/duke3d/src/names.h` lines 24 `ACTIVATOR 2`, 26 `ACTIVATORLOCKED 4`, 66 `ACCESSCARD 60`, 90 `ACCESSSWITCH 130`, 113 `ACCESSSWITCH2 170` | Verified structural constants in `crates/mapgen/src/fixture.rs`. Catalog pickups still supply the key sprite choice/palette. |
 | Keycard palettes | `source/duke3d/src/gameexec.cpp` lines 1032-1039 `GET_ACCESS`: pal 0 sets `got_access |= 1` (blue), 21 sets bit 2 (red), 23 sets bit 4 (yellow) | Key pickup and matching switch use pal 0 / 21 / 23 (`KeyColor::palette`). |
-| Access switch pal check | `source/duke3d/src/sector.cpp` lines 1215-1217 `ACCESSSWITCH_CASES`; 1283-1302 read switch/wall `lotag` and `pal`; 1315-1332 `key_switchpal[3] = {0,21,23}` checks `got_access` and quotes NEED_*_KEY | A matching `ACCESSSWITCH` wall/sprite with the key palette sets `access_incs` when the key is held; otherwise it refuses and quotes. |
+| Access switch pal check | `source/duke3d/src/sector.cpp` lines 1215-1217 `ACCESSSWITCH_CASES`; 1276-1302 read sprite or wall `lotag` and `pal`; 1315-1342 `key_switchpal[3] = {0,21,23}` checks `got_access`, sets `access_incs`, and stores `access_spritenum`/`access_wallnum` | A matching `ACCESSSWITCH` sprite with the key palette sets the access animation when the key is held; otherwise it refuses and quotes. The generator places one wall-aligned sprite, not a wall texture. |
 | Locked door companion | `source/duke3d/src/game.cpp` lines 2835-2841 `A_Spawn`: ACTIVATORLOCKED gets `cstat = 32768`, `STAT_ACTIVATOR`, and ORs `16384` into its sector lotag | Place one invisible `ACTIVATORLOCKED` inside each locked door sector; the map stores lotag 20 and the runtime adds the lock bit. |
 | Unlocking | `source/duke3d/src/sector.cpp` lines 1117-1130 `G_OperateActivators`: for ACTIVATORLOCKED with matching sprite lotag, toggles `sector lotag ^= 16384` and quotes LOCKED/UNLOCKED | The switch's `lotag` links to the activator sprite's `lotag`; after unlock, use on the ST_20 door opens it. Generator tags start at 256 to avoid skill-filter sprite lotags 1-4. |
 | Key pickup identification | `gameexec.cpp` GET_ACCESS reads `sprite.pal`; catalog pickups `kind = "key"` carry `key_color` -> palette | `pickup_sprite` writes the colour palette on key sprites; random pickup rolls skip key entries; keys are placed explicitly in key rooms. |
@@ -572,6 +572,80 @@ are recorded in `docs/decisions.md`.
   sector may sit at `z == floor_z == ceiling_z`; it is the invisible structural
   companion required by `game.cpp` 2835-2841. All other sprites still require
   `ceiling_z < z <= floor_z`.
-- Ceiling-clearance validation uses the catalog's decor `tile_height` (fallback
-  64) and `spriteheightofsptr` (`engine.cpp` 12590) plus the `cstat & 128`
-  center offset (12594-12595).
+- Ceiling-clearance validation uses the catalog's decor `tile_height` (shared
+  fallback 512) and `spriteheightofsptr` (`engine.cpp` 12590) plus the
+  `cstat & 128` center offset (12594-12595); the CLI generation path supplies
+  this context including the fallback. The 4 px placement margin covers
+  `TREE1`'s verified 1 px `picanm.yofs` (engine.cpp 5389/12600).
+
+## Milestone 8 playtest fixes (2026-12-22)
+
+Sources consulted in `vendor-ref/eduke32/` (no web search). Local ART/map
+observations were read from the user's `/home/miguel/games/duke3d/DUKE3D.GRP`
+by extracting files to `/tmp` for inspection only; no game asset is committed
+or added to the repository.
+
+### Local ART facts used for decor heights and door/switch tiles
+
+Parsed the ART v1 headers/manifests from `TILES000..019.ART` inside the local
+`DUKE3D.GRP` on 2026-12-22 (same format as `artReadManifest`,
+`source/build/src/tiles.cpp:396-429`). Values observed:
+
+| Tile | Name | Size (`tilesiz`) | `picanm` disk | Relevant note |
+|---|---|---|---|---|
+| 908 | `TREE1` (`names.h:262`) | 118x127 | `0x00000100` | `yofs = 1` (byte 1; `tiles.cpp:392`), `xofs = 0` |
+| 910 | `TREE2` (`names.h:263`) | 113x128 | `0x8004ff00` | not shipped in the fixture catalog |
+| 130 | `ACCESSSWITCH` (`names.h:90`) | 64x32 | `0x00000000` | 32 px tall at `yrepeat` 64 |
+| 152 | `DOORTILE1` (`names.h:100`) | 128x64 | `0x80000000` | `yofs = 0` |
+| 78 | (tile) | height 512 | — | tallest `tilesiz.y` in the local ART set = 512 |
+| 142 | `NUKEBUTTON` (`names.h:96`) | 113x93 | `0x00000000` | already recorded in milestone 4 |
+
+Across the 20 local `TILES*.ART` files, 1,411 non-empty tiles have
+`tilesiz.y > 64`, 68 exceed 188, and 39 exceed 252; the maximum is 512. This
+is the evidence for the 512 px conservative fallback when a decor row omits
+`tile_height` (`DEFAULT_DECOR_TILE_HEIGHT`). It is a conservative choice for
+the shipped Duke3D ART set, not a claim that no custom ART can ever be taller;
+generated rooms top out at 320 px, so unknown-height decor cannot fit any
+current generated sector.
+
+### Decor clipping: engine height, per-tile y offset, and root cause
+
+| What | Source | Conclusion |
+|---|---|---|
+| Sprite height formula | `source/build/src/engine.cpp:12585-12602` `spriteheightofsptr`; line 12590: `hei = (tilesiz[picnum].y*yrepeat)<<2` | A 127 px tile at `yrepeat = 64` renders `127*64*4 = 32,512` stored z-units (127 editor pixels). |
+| Per-tile y offset | `source/build/src/engine.cpp:12597-12600`: `zofs -= picanm[picnum].yofs*yrepeat<<2`; draw setup `engine.cpp:5383-5396`: `z2 = tspr->z - ((yoff*tspr->yrepeat)<<2)`, `off.y` includes `picanm[tilenum].yofs` (`engine.cpp:5561`) | `TREE1`'s `yofs = 1` shifts its rendered top up another `1*64*4 = 256` stored units (1 editor pixel). `TREE1` top is therefore `floor_z - 128 px`, not `floor_z - 127 px`. `clip.cpp:2528-2530` uses the same `spriteheightofsptr(..., 1)` offset for hitscan/use intersection. |
+| Vertical centering | `engine.cpp:12594-12595`, `5389-5396` | Only when `cstat & 128`; decor is written with `cstat = 257` or 0, so bit 7 is clear. |
+| `picanm` disk conversion | `source/build/src/tiles.cpp:385-393`; `source/build/include/build.h:939-968` (`picanm_t`, `int8_t yofs`) | `yofs` is the second byte of the disk `picanm` word. |
+| Root cause | `catalogs/decor.toml` had no `tile_height`; `DEFAULT_DECOR_TILE_HEIGHT` was 64; placement approved `127+1` px decor in 88..128 px sectors | The fallback understated the real height. The old 128 px default also left zero margin; PR #9 lower rooms/corridors clipped. Fix: `TREE1` `tile_height = 127`, fallback 512, rooms 192–320 px, default 256 px. |
+| Validator context | `crates/mapgen/src/layout.rs` `catalog_tile_heights` → `ValidationContext.tile_heights` → `validate.rs` `check_sprites` | Placement and validation both use `Decor::effective_tile_height()`; unknown decor gets 512 in both. CLI generation uses `generate_with_catalog` and supplies the context. |
+
+### Door tile (`DOORTILE1` 152)
+
+| What | Source | Conclusion |
+|---|---|---|
+| Picnum | `source/duke3d/src/names.h:100`: `#define DOORTILE1 152` | Stock door face tile; dimensions 128x64 in local ART. |
+| Recognized as a door tile | `source/duke3d/src/sector.cpp:148-176` `CheckDoorTile` lists `DOORTILE1__` (line 153) among the door tiles | Engine treats it as a door tile (door face drawing, activation handling, no bullet decal on door tile at `player.cpp:707`). |
+| Closed-door face drawing | `source/build/src/engine.cpp:4710-4715` upper wall, `4823-4828` lower wall; already recorded above | Portal wall `picnum` fills the closed door opening; both sides and the door sector's jambs get the door tile. |
+
+### Access switch as a single sprite
+
+| What | Source | Conclusion |
+|---|---|---|
+| Picnum | `source/duke3d/src/names.h:90`: `#define ACCESSSWITCH 130` | Same structural picnum as before; local ART size 64x32. |
+| Sprite switch support | `source/duke3d/src/sector.cpp:1264` `SWITCH_WALL/SWITCH_SPRITE`; `1276-1302` reads sprite `lotag`, `hitag`, `xyz`, `picnum`, `pal` | `P_ActivateSwitch` accepts a sprite switch with nonzero `lotag`. |
+| Key palette and use flow | `sector.cpp:1315-1342` checks `key_switchpal = {0,21,23}` and stores `access_spritenum`; `player.cpp:3617-3627` re-activates the sprite after the use animation and clears `got_access` | A wall-aligned `ACCESSSWITCH` sprite with the key palette and matching `lotag` unlocks the `ACTIVATORLOCKED` door. |
+| Wall-sprite bits and visibility | `source/build/include/buildtypes.h:113-138`: `CSTAT_SPRITE_ONE_SIDED = 1<<6`, `CSTAT_SPRITE_ALIGNMENT_WALL = 1<<4`; `source/build/src/engine.cpp:1823-1825` one-sided wall sprite visibility test | `cstat = 80` (16+64) is wall-aligned and one-sided; the nuke button already uses the same value. |
+| Shipping-map convention (local `DUKE3D.GRP` maps, not committed) | Parsed the 41 `*.MAP` files on 2026-12-22 | 69 `ACCESSSWITCH` sprites vs. 3 `ACCESSSWITCH` wall uses; 49/69 sprites use `cstat` 80; common repeats 32x32 (49), 40x40 (5), 24x24 (3). Generator uses one wall-aligned sprite with repeat 64 so the 32-px-tall tile spans 16..48 px above the floor and covers all standing use rays (eye 40 px, plus 8/16 px fallback rays from `actors.h:39-40` / `sector.cpp:3383-3396`). 1 Build unit inset matches the nuke-button nudge above. |
+| No full-wall tiling | Earlier generator set wall `picnum = 130`; Build repeats a wall texture across the segment | Fixed by placing a single sprite; tests assert no wall has picnum 130 and each lock has exactly one matching switch sprite. |
+
+### Validator note
+
+`crates/mapgen/src/validate.rs` `check_key_before_lock` already collects
+`ACCESSSWITCH`/`ACCESSSWITCH2` switches from both walls and sprites; the
+generated representation is now the sprite form. The ceiling-clearance check
+uses the same shared effective-height map (fallback 512) supplied by
+`generate_with_catalog`. New tests: `catalog_tile_heights_includes_the_unknown_decor_fallback`,
+`unknown_height_fallback_rejects_a_clipping_decor_sprite`,
+`placed_decor_never_pokes_above_its_sector_ceiling_with_the_shipped_catalog`,
+`missing_decor_tile_height_uses_the_safe_fallback_and_never_clips`,
+`each_lock_has_exactly_one_switch_sized_wall_sprite_and_no_switch_wall`.

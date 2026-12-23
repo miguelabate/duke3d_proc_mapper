@@ -1842,8 +1842,7 @@ fn emit_map(
 
     // Wire locked doors: one invisible ACTIVATORLOCKED sprite inside each
     // locked door sector, plus an ACCESSSWITCH wall on the approach side.
-    let door_sprites =
-        place_door_wiring(layout, &walls, &ranges, door_sector_start, &exit_sprite)?;
+    let door_sprites = place_door_wiring(layout, &walls, &ranges, door_sector_start, &exit_sprite)?;
 
     // Population draws only when a catalog was supplied. Heights are stored
     // per area so each sprite sits on its own sector's floor.
@@ -2111,9 +2110,7 @@ fn place_door_wiring(
         let dx = walls[next].x.get() - wall.x.get();
         let dy = walls[next].y.get() - wall.y.get();
         let (nx, ny, angle) = exit::inward_normal(dx, dy).ok_or_else(|| {
-            GenerateError::Internal(format!(
-                "door switch wall {wall_index} is not axis-aligned"
-            ))
+            GenerateError::Internal(format!("door switch wall {wall_index} is not axis-aligned"))
         })?;
         let mid_x = wall.x.get() + dx / 2;
         let mid_y = wall.y.get() + dy / 2;
@@ -2126,9 +2123,7 @@ fn place_door_wiring(
         sprites.push(Sprite {
             x: BuildXy::new(mount_x),
             y: BuildXy::new(mount_y),
-            z: ScaledZ::from_pixels(
-                lock.approach_floor_pixels - DOOR_SWITCH_ABOVE_FLOOR_PIXELS,
-            ),
+            z: ScaledZ::from_pixels(lock.approach_floor_pixels - DOOR_SWITCH_ABOVE_FLOOR_PIXELS),
             cstat: CSTAT_SPRITE_ALIGNMENT_WALL | CSTAT_SPRITE_ONE_SIDED,
             picnum: ACCESSSWITCH,
             shade: 0,
@@ -3153,10 +3148,9 @@ mod tests {
             let end = start + sector.wallnum as usize;
             for (offset, wall) in map.walls[start..end].iter().enumerate() {
                 let wall_index = start + offset;
-                let faces_door_sector = wall.nextsector >= 0
-                    && door_sectors.contains(&(wall.nextsector as usize));
-                door_walls[wall_index] =
-                    door_sectors.contains(&sector_index) || faces_door_sector;
+                let faces_door_sector =
+                    wall.nextsector >= 0 && door_sectors.contains(&(wall.nextsector as usize));
+                door_walls[wall_index] = door_sectors.contains(&sector_index) || faces_door_sector;
             }
         }
         for sector in &map.sectors {
@@ -3294,7 +3288,8 @@ mod tests {
             "the validator must receive the same fallback placement used"
         );
         assert_eq!(
-            crate::catalog::DEFAULT_DECOR_TILE_HEIGHT, 512,
+            crate::catalog::DEFAULT_DECOR_TILE_HEIGHT,
+            512,
             "unknown-height decor must not fit any generated room (max 320 px)"
         );
     }

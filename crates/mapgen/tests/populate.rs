@@ -158,8 +158,7 @@ fn theme_application_is_deterministic_and_applies_tiles_shade_and_visibility() {
         let end = start + sector.wallnum as usize;
         for wall in &first.walls[start..end] {
             let touches_door = door_sectors.contains(&sector_index)
-                || (wall.nextsector >= 0
-                    && door_sectors.contains(&(wall.nextsector as usize)));
+                || (wall.nextsector >= 0 && door_sectors.contains(&(wall.nextsector as usize)));
             if touches_door {
                 assert_eq!(
                     wall.picnum.get(),
@@ -169,8 +168,7 @@ fn theme_application_is_deterministic_and_applies_tiles_shade_and_visibility() {
                 door_face_walls += 1;
             } else {
                 assert!(
-                    allowed_walls.contains(&wall.picnum.get())
-                        && wall.picnum.get() != 632,
+                    allowed_walls.contains(&wall.picnum.get()) && wall.picnum.get() != 632,
                     "non-door wall used unexpected picnum {}",
                     wall.picnum.get()
                 );
@@ -349,9 +347,7 @@ fn placed_decor_never_pokes_above_its_sector_ceiling_with_the_shipped_catalog() 
                     "shipped catalog only has TREE1 decor"
                 );
                 assert_eq!(sprite.cstat & 128, 0, "decor is floor-anchored");
-                let rendered = (TREE1_HEIGHT_PX + TREE1_YOFS)
-                    * i64::from(sprite.yrepeat)
-                    * 4;
+                let rendered = (TREE1_HEIGHT_PX + TREE1_YOFS) * i64::from(sprite.yrepeat) * 4;
                 let top = i64::from(sprite.z.get()) - rendered;
                 let sector = &map.sectors[sprite.sectnum as usize];
                 assert!(
@@ -364,7 +360,10 @@ fn placed_decor_never_pokes_above_its_sector_ceiling_with_the_shipped_catalog() 
             }
         }
     }
-    assert!(placed_decor > 0, "the regression must actually exercise decor");
+    assert!(
+        placed_decor > 0,
+        "the regression must actually exercise decor"
+    );
 }
 
 #[test]
@@ -375,11 +374,9 @@ fn missing_decor_tile_height_uses_the_safe_fallback_and_never_clips() {
         catalog.decor[0].effective_tile_height(),
         mapgen::catalog::DEFAULT_DECOR_TILE_HEIGHT
     );
-    let params = GenerateParams::try_new_with_population(
-        1, 10, 2, 6, 10, 3, None, None, Some(1.0),
-    )
-    .unwrap()
-    .with_features(true, 1);
+    let params = GenerateParams::try_new_with_population(1, 10, 2, 6, 10, 3, None, None, Some(1.0))
+        .unwrap()
+        .with_features(true, 1);
     let map = generate_with_catalog(&params, &catalog).expect("unknown decor is skipped");
     assert!(
         map.sprites.iter().all(|sprite| sprite.picnum.get() != 908),
@@ -397,15 +394,17 @@ fn assert_door_tile_distinct(map: &mapgen::Map, expected_door: i16, expected_wal
         .map(|(index, _)| index)
         .collect();
     assert!(!door_sectors.is_empty(), "map has doors");
-    assert_ne!(expected_door, expected_wall, "door tile must differ from wall tile");
+    assert_ne!(
+        expected_door, expected_wall,
+        "door tile must differ from wall tile"
+    );
     let mut door_walls = 0usize;
     for (sector_index, sector) in map.sectors.iter().enumerate() {
         let start = sector.wallptr as usize;
         let end = start + sector.wallnum as usize;
         for wall in &map.walls[start..end] {
             let touches_door = door_sectors.contains(&sector_index)
-                || (wall.nextsector >= 0
-                    && door_sectors.contains(&(wall.nextsector as usize)));
+                || (wall.nextsector >= 0 && door_sectors.contains(&(wall.nextsector as usize)));
             if touches_door {
                 assert_eq!(wall.picnum.get(), expected_door);
                 door_walls += 1;
@@ -460,9 +459,8 @@ fn each_lock_has_exactly_one_switch_sized_wall_sprite_and_no_switch_wall() {
             )
             .unwrap()
             .with_features(true, 1);
-            let map = generate_with_catalog(&params, &catalog).unwrap_or_else(|err| {
-                panic!("seed {seed} d{difficulty}: {err}")
-            });
+            let map = generate_with_catalog(&params, &catalog)
+                .unwrap_or_else(|err| panic!("seed {seed} d{difficulty}: {err}"));
             // The lock must not be painted onto a wall (that tiled the switch
             // texture along the whole wall segment in the M8 playtest).
             assert!(
