@@ -235,7 +235,7 @@ cargo run -p cli -- init-catalog \
   --dry-run
 ```
 
-`GAME.CON` is not in the source checkout. Pass the CON files from your game data if you have them. Without `--con`, `enemies.toml` stays empty: a name is an enemy only when CON marks `useractor` enemy or enemystayput. The pattern table is `data/name-patterns.toml`.
+`GAME.CON` is not in the source checkout. Pass the CON files from your game data if you have them. Without `--con`, `enemies.toml` stays empty: a name is an enemy only when CON marks `useractor` enemy or enemystayput. The pattern table is `data/name-patterns.toml`; without `--patterns`, `init-catalog` finds it by searching upward from the current working directory, so run from the repo root or pass `--patterns <path>`.
 
 ```sh
 cargo run -p cli -- init-catalog \

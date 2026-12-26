@@ -384,6 +384,9 @@ output field)."#)]
 
         /// Name-pattern table (TOML). Default: search upward for `data/name-patterns.toml`.
         ///
+        /// Without this option, `init-catalog` finds `data/name-patterns.toml`
+        /// by searching upward from the current working directory (up to 8
+        /// levels). Run from the repo root, or pass `--patterns <path>`.
         /// Patterns are tried in file order; the first match wins. This option
         /// is not in SPEC.md's flag list but keeps the table editable data.
         #[arg(long)]
