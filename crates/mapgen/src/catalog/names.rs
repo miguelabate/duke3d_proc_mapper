@@ -300,18 +300,29 @@ pub(crate) fn picnum_in_range(value: i64) -> Option<PicNum> {
     i16::try_from(value).ok().map(PicNum::new)
 }
 
+/// `names.resolved.toml`: top-level container of `[[name]]` tables. This is
+/// the alternative to `--names-h`, read only when `--names-h` is omitted.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ResolvedFile {
+    /// Optional array of table, schema spelling `name`. Sorted by name when
+    /// written by `init-catalog`; loader order does not affect generation.
     #[serde(default)]
     name: Vec<toml::Spanned<ResolvedRaw>>,
 }
 
+/// One `[[name]]` in `names.resolved.toml`. Unknown fields are errors.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ResolvedRaw {
+    /// Required non-empty string. The symbolic sprite name used by catalog
+    /// rows. Duplicate names are errors.
     name: String,
+    /// Required integer 0..=30719 (`0..MAXTILES`). Tile 0 is a real tile.
+    /// Out-of-range values are errors.
     picnum: i64,
+    /// Optional string provenance metadata (for example `"names.h:428"`),
+    /// never used by generation. `init-catalog` records the names.h source.
     #[serde(default)]
     source: Option<String>,
 }

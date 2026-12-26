@@ -1,8 +1,10 @@
 # duke3d_proc_mapper
 
-A Rust library and CLI that writes Build **version 7** `.map` files for Duke Nukem 3D (Mapster32 / EDuke32). Milestone 1 is the map reader/writer and one hand-built room. Milestone 2 is two rooms joined by a corridor with reciprocal portals. Milestone 3 is a seeded BSP layout: rectangular rooms, a spanning tree of corridors, and optional extra loops. Milestone 4 adds the level exit: generated maps include a header player start and a nuke-button sprite in the farthest room. Milestone 5 loads a catalog (textures, enemies, pickups, decor) and validates it. Milestone 6 drafts a catalog from `names.h` (`init-catalog`). Milestone 7 places catalog-driven enemies, pickups, and decor when `--catalog` is used, with difficulty scaling. Milestone 8 raises the default room height to 256 editor pixels, varies room/corridor heights (192–320 px, minimum 192 px clearance), places thin closed `ST_20` doors (64 Build units / 1/16 tile deep, still 2 tiles wide) with a distinct `DOORTILE1` face, applies catalog theme textures/shade/visibility, adds keys and locked doors (`--keys`) with one wall-aligned `ACCESSSWITCH` sprite per lock, secret rooms (`--secrets`), decor ceiling-fit checks with `tile_height`/`init-catalog --art`, and key-before-lock validation. The default generate path without `--catalog` still uses the verified fixture and does not read `catalogs/`.
+A Rust library and CLI that writes Build **version 7** `.map` files for Duke Nukem 3D (Mapster32 / EDuke32). Milestone 1 is the map reader/writer and one hand-built room. Milestone 2 is two rooms joined by a corridor with reciprocal portals. Milestone 3 is a seeded BSP layout: rectangular rooms, a spanning tree of corridors, and optional extra loops. Milestone 4 adds the level exit: generated maps include a header player start and a nuke-button sprite in the farthest room. Milestone 5 loads a catalog (textures, enemies, pickups, decor) and validates it. Milestone 6 drafts a catalog from `names.h` (`init-catalog`). Milestone 7 places catalog-driven enemies, pickups, and decor when `--catalog` is used, with difficulty scaling. Milestone 8 raises the default room height to 256 editor pixels, varies room/corridor heights (192–320 px, minimum 192 px clearance), places thin closed `ST_20` doors (64 Build units / 1/16 tile deep, still 2 tiles wide) with a distinct `DOORTILE1` face, applies catalog theme textures/shade/visibility, adds keys and locked doors (`--keys`) with one wall-aligned `ACCESSSWITCH` sprite per lock, secret rooms (`--secrets`), decor ceiling-fit checks with `tile_height`/`init-catalog --art`, and key-before-lock validation. Milestone 9 adds `generate --config <file>` (TOML config, CLI flags override it), batch generation with `--count <n>` (deterministic seed derivation and seed-named files), complete per-option help/examples, and the CLI/catalog/harvest documentation. The default generate path without `--catalog` still uses the verified fixture and does not read `catalogs/`.
 
 The design is in [SPEC.md](SPEC.md). Agent rules are in [AGENTS.md](AGENTS.md).
+CLI reference: [docs/cli.md](docs/cli.md). Catalog field reference:
+[docs/catalog-schema.md](docs/catalog-schema.md).
 
 ## Build and test
 
@@ -55,7 +57,23 @@ cargo run -p cli -- generate --seed 1 --rooms 10 --loops 2 --out out/test.map
 
 `--seed` is optional. If you omit it, the program draws one `u64` from OS entropy, prints `seed: ...`, and uses that for every later choice. The same seed and params write the same bytes.
 
-`--rooms` is required. `--loops` is a count of extra corridors after the spanning tree (default 0), not a fraction. `--room-size` is `<min>-<max>` in tiles (default `6-10`; the minimum cannot be below 4). `--difficulty` is 1–5 (default 3); without `--catalog` it is accepted but cannot change the fixture map. Player 1's start is the header, in the top-left room, not an `APLAYER` sprite. The exit is a nuke button in the room farthest from that start.
+`--rooms` is required unless supplied in a `--config` file. `--loops` is a count of extra corridors after the spanning tree (default 0), not a fraction. `--room-size` is `<min>-<max>` in tiles (default `6-10`; the minimum cannot be below 4). `--difficulty` is 1–5 (default 3); without `--catalog` it is accepted but cannot change the fixture map. Player 1's start is the header, in the top-left room, not an `APLAYER` sprite. The exit is a nuke button in the room farthest from that start.
+
+Generate a batch, or drive `generate` from a TOML config file (snake_case keys
+matching the long options; CLI flags override config values; paths inside the
+config are relative to the config file):
+
+```sh
+cargo run -p cli -- generate --seed 7 --rooms 10 --count 3 --out out/batch
+cargo run -p cli -- generate --config out/dungeon.toml
+```
+
+With `--count 3 --seed 7`, `--out` is a directory and the files are
+`map-0001-seed-7.map`, `map-0002-seed-8.map`, and `map-0003-seed-9.map`
+(derived seed = base seed + 0-based index, wrapping). `--count 1` keeps the
+single-file behavior. Unknown config keys and out-of-range values fail with
+errors naming the file and key. See [docs/cli.md](docs/cli.md) for the complete
+option, config, and batch reference with examples.
 
 The start room uses the 256-editor-pixel default height (`256 << 8` stored z-units). Other rooms and corridors get deterministic height variation roughly 192–320 editor pixels (floor steps inside Duke's auto-step limit, clearances never below `192 << 8`). Room connections get thin closed `ST_20` door sectors (lotag 20, `ceiling_z == floor_z`, 64 Build units deep along the passage and 2 tiles wide across it) whose faces and jambs use the stock door tile `DOORTILE1` (152) so they are distinct from walls. `--secrets <n>` (default 0) tags `n` unused interior rooms with secret-sector lotag `32767`; asking for more than fit is a clean error.
 
@@ -106,10 +124,10 @@ cargo run -p cli -- init-catalog \
 `--dry-run` prints the files and a summary and does not write. Drop `--dry-run` to write `themes.toml`, `enemies.toml`, `pickups.toml`, `decor.toml`, `unclassified.toml`, and `names.resolved.toml`. The command does not read or replace the shipped `catalogs/` unless you pass that directory as `--out`.
 
 - `--con` (repeatable) marks enemies from `useractor` enemy / enemystayput. Without it, `enemies.toml` is empty. A classic `actor` is not treated as an enemy.
-- Patterns live in `data/name-patterns.toml` (or `--patterns`). Names that match nothing go to `unclassified.toml`. The tool does not guess a category.
-- `--harvest-maps` / `--shareware-maps` read maps you supply (a file or a directory of `.map` files). They are not committed. A shareware map sets `shareware = true` on picnums it contains. Anything it does not contain stays `"unknown"`.
+- Patterns live in `data/name-patterns.toml` (or `--patterns`). Without `--patterns`, `init-catalog` finds `data/name-patterns.toml` by searching upward from the current working directory, so run it from the repo root or pass `--patterns <path>`. Names that match nothing go to `unclassified.toml`. The tool does not guess a category.
+- `--harvest-maps` / `--shareware-maps` read maps you supply (a file or a directory of `.map` files). They are not committed. Harvesting produces one theme per map named after its file stem, weights textures and sprite rows by usage, and sets `source = "harvest:<mapname>"`. A shareware map additionally sets `shareware = true` on picnums it contains. Anything it does not contain stays `"unknown"`. A full worked harvest example and output excerpts are in [docs/cli.md](docs/cli.md#harvest-mode-worked-example); every catalog field is documented in [docs/catalog-schema.md](docs/catalog-schema.md).
 - `--art <dir or TILES*.ART>...` reads user-supplied Build ART v1 headers and harvests `tilesiz[picnum].y` into `decor.toml`'s optional `tile_height`. A directory contributes its `*.ART` files sorted; later sources override duplicate picnums. No ART/GRP files are committed. If a drafted decor row has no matching tile, `tile_height` is omitted and a warning is printed; `generate` falls back to 512 px and warns on catalog load.
 - Every drafted row is `reviewed = false`. `--merge` keeps existing rows and appends new names. It does not rewrite a `reviewed = true` row. `--force` replaces the output files. Without one of those, an existing output file is an error.
 - `generate` still uses the fixture tiles unless you pass `--catalog`. A draft catalog fails that strict load until placeholders are filled. See [docs/needs-human-check.md](docs/needs-human-check.md).
 
-How to load a generated file in EDuke32 and Mapster32 is in [docs/needs-human-check.md](docs/needs-human-check.md). Field layouts and the tile numbers are in [docs/verify.md](docs/verify.md).
+How to load a generated file in EDuke32 and Mapster32 is in [docs/needs-human-check.md](docs/needs-human-check.md). Field layouts and the tile numbers are in [docs/verify.md](docs/verify.md). Design decisions (including the opt-in `--catalog` conflict with SPEC's default directory, config precedence/path rules, and batch seed/naming) are in [docs/decisions.md](docs/decisions.md).

@@ -9,13 +9,15 @@
 //! change the fixture tiles. Milestone 6 builds a draft catalog in memory
 //! from `names.h`, optional CON text, a pattern table, and maps the caller
 //! already parsed. Milestone 7 populates a generated map with catalog-driven
-//! enemies, pickups, and decor when a catalog is supplied. Nothing in this
-//! crate reads the filesystem except [`mapfile`].
+//! enemies, pickups, and decor when a catalog is supplied. Milestone 9 parses
+//! the `generate --config` TOML text (the CLI owns file I/O and path
+//! resolution). Nothing in this crate reads the filesystem except [`mapfile`].
 
 #![deny(unsafe_code)]
 
 pub mod art;
 pub mod catalog;
+pub mod config;
 pub mod exit;
 pub mod fixture;
 pub mod geometry;

@@ -660,3 +660,16 @@ uses the same shared effective-height map (fallback 512) supplied by
 `placed_decor_never_pokes_above_its_sector_ceiling_with_the_shipped_catalog`,
 `missing_decor_tile_height_uses_the_safe_fallback_and_never_clips`,
 `each_lock_has_exactly_one_switch_sized_wall_sprite_and_no_switch_wall`.
+
+## Milestone 9: config, batch generation, docs
+
+No engine facts or constants were added in milestone 9. `--config` parsing,
+precedence, path resolution, and `--count` seed derivation/filenames are
+project policy recorded in `docs/decisions.md`; no vendor-ref source was
+needed or consulted for new numbers. Map bytes and goldens are unchanged. The
+only new bounds reuse existing project constants: `MAX_SECTORS` 1024 (rooms),
+`MIN_ROOM_TILES` 4 (room_size min), `i16::MAX` 32767 (decor `tile_height`, from
+the engine i16 tile table already cited in milestone 8), `MAXTILES` 30720
+(picnum range), and the existing difficulty/density validation ranges. All
+option descriptions and examples are in `docs/cli.md`; all catalog fields are
+in `docs/catalog-schema.md`.
