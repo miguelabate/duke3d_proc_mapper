@@ -536,7 +536,7 @@ are recorded in `docs/decisions.md`.
 
 ### Thin `ST_20` door sectors (M8 playtest, 2026-12-22)
 
-Stock measurement (local `/home/miguel/games/duke3d/DUKE3D.GRP` E1L1–E1L6, read-only in `/tmp`, no asset committed): of the 83 four-wall lotag-20 door sectors, depth is 32 (22), 45 (3), 60 (1), 64 (22), 91 (7), 128 (12), 181 (4), 192 (1), 256 (8), 272 (1), 896 (1), 1024 (1) Build units. Median/mode 64, hence `DOOR_DEPTH_UNITS = 64` (`docs/decisions.md`). The sector keeps its 2-tile (2048-unit) width, so Duke's `clipdist` 164 still fits the open doorway.
+Stock measurement (a local `DUKE3D.GRP`, E1L1–E1L6, read-only in `/tmp`, never copied or committed): of the 83 four-wall lotag-20 door sectors, depth is 32 (22), 45 (3), 60 (1), 64 (22), 91 (7), 128 (12), 181 (4), 192 (1), 256 (8), 272 (1), 896 (1), 1024 (1) Build units. Median/mode 64, hence `DOOR_DEPTH_UNITS = 64` (`docs/decisions.md`). The sector keeps its 2-tile (2048-unit) width, so Duke's `clipdist` 164 still fits the open doorway.
 
 | What | Source | Conclusion |
 |---|---|---|
@@ -592,7 +592,7 @@ Stock measurement (local `/home/miguel/games/duke3d/DUKE3D.GRP` E1L1–E1L6, rea
 ## Milestone 8 playtest fixes (2026-12-22)
 
 Sources consulted in `vendor-ref/eduke32/` (no web search). Local ART/map
-observations were read from the user's `/home/miguel/games/duke3d/DUKE3D.GRP`
+observations were read from a local `DUKE3D.GRP`
 by extracting files to `/tmp` for inspection only; no game asset is committed
 or added to the repository.
 

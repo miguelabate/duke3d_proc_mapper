@@ -1,5 +1,8 @@
 # CON keywords that end an actor/useractor header.
 #
+# Credit: taken from EDuke32 (https://voidpoint.io/terminx/eduke32, GPL-2.0) at the
+# pinned commit, as factual reference data. No EDuke32 code is included.
+#
 # Source: vendor-ref/eduke32/source/duke3d/src/gamedef.cpp
 # `vm_keywords[]` (the strings passed to hash_add(&h_keywords, ...)
 # around line 6636). The engine stores them lowercase. hash_find
