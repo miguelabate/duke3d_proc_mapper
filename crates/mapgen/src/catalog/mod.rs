@@ -19,8 +19,8 @@
 //!    `shareware = true` and requires the strict rules to still hold.
 //!
 //! Every problem found in one load is returned together. A map is not built
-//! here: applying theme tiles is milestone 8, and placing sprites is
-//! milestone 7. See `docs/decisions.md`.
+//! here: `layout::generate_with_catalog` applies theme tiles and places
+//! catalog sprites using the loaded [`Catalog`]. See `docs/decisions.md`.
 //!
 //! Tile 0 is a real ART tile (`MAXTILES` includes it). A draft texture uses
 //! `placeholder = true` and omits `picnum`. `picnum = 0` is not a TODO marker.
@@ -84,7 +84,8 @@ impl<'a> OptionalFile<'a> {
 }
 
 /// Where sprite names are resolved. SPEC.md section 14.2: `--names-h`, or a
-/// cached `names.resolved.toml`. Config-file paths are milestone 9.
+/// cached `names.resolved.toml`. The CLI resolves any config-file paths before
+/// handing the text in; the library never opens paths.
 #[derive(Clone, Copy, Debug)]
 pub enum NameTableSource<'a> {
     NamesH(CatalogText<'a>),
@@ -373,8 +374,8 @@ impl KeyColor {
     /// `sector.cpp` `P_ActivateSwitch` lists `key_switchpal` as `{ 0, 21, 23 }`
     /// next to `QUOTE_NEED_BLUE_KEY`, `QUOTE_NEED_RED_KEY`, `QUOTE_NEED_YELLOW_KEY`.
     /// `gameexec.cpp` `VM_AddInventory` (`GET_ACCESS`) sets `got_access` bit 0
-    /// for pal 0, bit 1 for pal 21, and bit 2 for pal 23. Not applied to maps
-    /// in this milestone. Recorded in `docs/verify.md`.
+    /// for pal 0, bit 1 for pal 21, and bit 2 for pal 23. Key pickups and
+    /// locked-door switches use this palette. Recorded in `docs/verify.md`.
     pub const fn palette(self) -> u8 {
         match self {
             KeyColor::Blue => 0,
@@ -400,7 +401,8 @@ impl fmt::Display for KeyColor {
 /// Generator policy, recorded in `docs/decisions.md`.
 pub const DEFAULT_DECOR_TILE_HEIGHT: u32 = 512;
 
-/// Where a decor sprite is placed inside a room. Placement itself is milestone 7.
+/// Where a decor sprite is placed inside a room. The placement rules live in
+/// `populate.rs`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Placement {
     Corner,
@@ -442,15 +444,21 @@ impl fmt::Display for Placement {
 /// on a tile that made it into this list.
 #[derive(Clone, Debug)]
 pub struct SurfaceTile {
+    /// Raw Build tile number 0..=30719.
     pub picnum: PicNum,
+    /// Required non-empty human note; metadata only.
     pub note: String,
+    /// Relative selection weight within its surface list; finite and > 0,
+    /// default 1.0 when omitted in TOML.
     pub weight: f64,
 }
 
 /// A door texture. The schema has no weight on `door_tile` (SPEC.md 14.3).
 #[derive(Clone, Debug)]
 pub struct DoorTile {
+    /// Raw Build tile number 0..=30719.
     pub picnum: PicNum,
+    /// Required non-empty human note; metadata only.
     pub note: String,
 }
 
@@ -458,73 +466,116 @@ pub struct DoorTile {
 /// errors instead, so a strict success has only real tiles.
 #[derive(Clone, Debug)]
 pub struct Theme {
+    /// Unique non-empty theme id, selected by `--theme`.
     pub name: String,
+    /// Weighted wall textures; at least one real tile in strict mode.
     pub wall_tiles: Vec<SurfaceTile>,
+    /// Weighted floor textures; at least one real tile in strict mode.
     pub floor_tiles: Vec<SurfaceTile>,
+    /// Weighted ceiling textures; at least one real tile in strict mode.
     pub ceiling_tiles: Vec<SurfaceTile>,
+    /// Door tile applied to `ST_20` door faces/jambs; `None` only in drafts.
     pub door_tile: Option<DoorTile>,
-    /// Inclusive shade pair. Both ends fit in the sector's `i8` shade field.
+    /// Inclusive shade pair. Both ends fit in the sector's `i8` shade field
+    /// (-128..=127) and satisfy min <= max.
     pub shade_range: (i8, i8),
+    /// Non-empty group names; when non-empty, restricts placed decor to rows
+    /// whose `group` is listed. Empty allows all groups.
     pub decor_groups: Vec<String>,
+    /// Shareware availability metadata/filter.
     pub shareware: Shareware,
+    /// Human-review gate (`--strict-catalog` / warning summary).
     pub reviewed: bool,
+    /// Optional provenance metadata; never affects generation.
     pub source: Option<String>,
 }
 
 /// One enemy. `picnum` is the resolved `names.h` value, not a number from the TOML.
 #[derive(Clone, Debug)]
 pub struct Enemy {
+    /// Symbolic `names.h` name used for resolution and diagnostics.
     pub name: String,
+    /// Resolved tile number 0..=30719.
     pub picnum: PicNum,
     /// 1 weak ... 5 boss. Tiers 1–3 must be coverable at every difficulty.
     pub tier: u8,
-    /// Lowest `--difficulty` (1–5) where this enemy may appear.
+    /// Lowest `--difficulty` (1–5) where this enemy may appear; also written
+    /// to sprite `lotag` capped at 4 for Duke's skill filter.
     pub min_difficulty: u8,
+    /// Base relative selection weight; finite and > 0. Tier distance scales
+    /// it in the difficulty curve.
     pub weight: f64,
     /// Free radius around the spawn, in Build x/y units. Not a tile count and
     /// not stored z. A generator hint; not an engine clipdist. See
     /// `docs/decisions.md`.
     pub clearance: i32,
+    /// Room types where the enemy is eligible; empty means never eligible.
     pub room_types: Vec<RoomType>,
+    /// Optional per-row cap per generated map; `None` means unlimited.
     pub max_per_map: Option<u32>,
+    /// Shareware availability metadata/filter.
     pub shareware: Shareware,
+    /// Human-review gate.
     pub reviewed: bool,
+    /// Optional provenance metadata.
     pub source: Option<String>,
 }
 
 /// One pickup. Keys carry [`Pickup::key_color`]; other kinds do not.
 #[derive(Clone, Debug)]
 pub struct Pickup {
+    /// Symbolic `names.h` name.
     pub name: String,
+    /// Resolved tile number 0..=30719.
     pub picnum: PicNum,
+    /// Pickup category; strict rules require every kind.
     pub kind: PickupKind,
+    /// Relative selection weight; finite and > 0.
     pub weight: f64,
+    /// When true, higher difficulty lowers expected spawn count.
     pub scarcity_with_difficulty: bool,
+    /// Room types where the pickup is eligible; empty means never eligible.
     pub room_types: Vec<RoomType>,
+    /// Key color for `kind = "key"`; required there and absent otherwise.
     pub key_color: Option<KeyColor>,
+    /// At most one copy of this row per map when true.
     pub unique_per_map: bool,
+    /// Shareware availability metadata/filter.
     pub shareware: Shareware,
+    /// Human-review gate.
     pub reviewed: bool,
+    /// Optional provenance metadata.
     pub source: Option<String>,
 }
 
 /// One decorative sprite.
 #[derive(Clone, Debug)]
 pub struct Decor {
+    /// Symbolic `names.h` name.
     pub name: String,
+    /// Resolved tile number 0..=30719.
     pub picnum: PicNum,
+    /// Thematic group matched against theme `decor_groups`.
     pub group: String,
+    /// Candidate placement strategy inside a room.
     pub placement: Placement,
+    /// Relative selection weight among eligible, fitting decor; finite and > 0.
     pub weight: f64,
+    /// Free radius around the spawn in Build x/y units.
     pub clearance: i32,
+    /// True writes blocking `cstat` 257; false writes `cstat` 0.
     pub blocking: bool,
-    /// ART pixel height (`tilesiz[picnum].y`) for ceiling-fit checks. `None`
-    /// means the loader warned and generation uses
-    /// [`DEFAULT_DECOR_TILE_HEIGHT`].
+    /// ART pixel height (`tilesiz[picnum].y`, 1..=32767) for ceiling-fit
+    /// checks. `None` means the loader warned and generation uses
+    /// [`DEFAULT_DECOR_TILE_HEIGHT`] (512 px).
     pub tile_height: Option<u32>,
+    /// Optional room-type restriction; empty (omitted) allows all types.
     pub room_types: Vec<RoomType>,
+    /// Shareware availability metadata/filter.
     pub shareware: Shareware,
+    /// Human-review gate.
     pub reviewed: bool,
+    /// Optional provenance metadata.
     pub source: Option<String>,
 }
 
@@ -537,13 +588,18 @@ impl Decor {
 }
 
 /// Per-room-type budgets. Built-in defaults fill any type `rooms.toml` omits.
-/// `generate` does not read these until milestone 7.
+/// `generate_with_catalog` reads these to size enemy, pickup, and decor slots.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RoomBudget {
+    /// Which room type this row governs.
     pub room_type: RoomType,
+    /// Enemy slot budget `[min, max]` per room before density scaling.
     pub enemy_budget: (u32, u32),
+    /// Pickup slot budget `[min, max]` per room before density/scarcity scaling.
     pub pickup_budget: (u32, u32),
+    /// Decor slot budget `[min, max]` per room before density scaling.
     pub decor_budget: (u32, u32),
+    /// Pickup kinds that get a 3x selection-weight multiplier in this room.
     pub preferred_kinds: Vec<PickupKind>,
 }
 
@@ -586,9 +642,10 @@ impl Catalog {
 
 /// Conservative room budgets used when `rooms.toml` is absent or omits a type.
 ///
-/// These are generator policy for milestone 7, not engine constants. A start
-/// room gets no enemies, matching the maps milestones 1–4 already emit.
-/// `generate` does not consult the numbers yet. Recorded in `docs/decisions.md`.
+/// These are generator policy, not engine constants. A start room gets no
+/// enemies, matching the maps milestones 1–4 already emit. `generate_with_catalog`
+/// uses these unless `rooms.toml` overrides the row. Recorded in
+/// `docs/decisions.md`.
 pub fn default_room_budgets() -> Vec<RoomBudget> {
     fn row(
         room_type: RoomType,

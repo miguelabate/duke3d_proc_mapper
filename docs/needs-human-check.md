@@ -424,3 +424,58 @@ Checklist:
 - [ ] `TREE1` decor has the verified `tile_height = 127` and no sprite pokes above its sector ceiling; a catalog with missing `tile_height` warns about the 512 px fallback and skips the decor.
 - [ ] `init-catalog --art` drew `tile_height` from a synthetic/real user ART without committing any ART/GRP into the repo.
 - [ ] Tall `TREE1` tiles, `DOORTILE1` 152, and door/theme textures look right in the tile selector; record any mismatches rather than guessing replacements in code.
+
+## Milestone 9: config file, batch generation, docs
+
+Milestone 9 changes no map bytes; the existing goldens and M8 playtest maps
+above still apply. These checks exercise the new CLI/config/batch paths and
+the documentation. All commands run from the repo root and write only into
+git-ignored `out/`.
+
+### Config file and batch maps
+
+```sh
+mkdir -p out/m9
+cat > out/m9/dungeon.toml <<'EOF'
+seed = 1
+rooms = 10
+difficulty = 3
+catalog = "../../catalogs"
+theme = "fixture"
+keys = true
+secrets = 1
+out = "maps/config_dungeon.map"
+EOF
+cargo run -p cli -- generate --config out/m9/dungeon.toml
+cargo run -p cli -- generate --config out/m9/dungeon.toml --difficulty 5 --out out/m9/maps/config_hard.map
+cargo run -p cli -- generate --seed 7 --rooms 6 --count 3 --out out/m9/batch
+```
+
+Expected files: `out/m9/maps/config_dungeon.map` (out path resolved relative
+to the config file), `out/m9/maps/config_hard.map` (CLI overrides config), and
+`out/m9/batch/map-0001-seed-7.map`, `map-0002-seed-8.map`,
+`map-0003-seed-9.map`. The shipped catalog warns about `reviewed = false` as
+before.
+
+Checklist:
+
+- [ ] `config_dungeon.map` loads in EDuke32 and Mapster32, has a key, a locked
+      door, and one secret sector, and `config_hard.map` differs only as
+      expected from difficulty 5 (more/tougher enemies, scarcer pickups).
+- [ ] Each of the three batch maps loads and plays from start to exit; the
+      files are reproducible byte-for-byte with the same command.
+- [ ] Re-running with `--count 1 --out out/m9/single.map` writes that exact
+      filename (not a directory).
+- [ ] `generate --help`, `generate-room --help`, `generate-two-rooms --help`,
+      and `init-catalog --help` describe every option, default, range, and
+      interaction shown in `docs/cli.md`.
+- [ ] `docs/cli.md`, `docs/catalog-schema.md`, and README statements match the
+      behavior you observe (especially config path resolution, precedence,
+      boolean config handling, batch filenames, and harvest field values).
+- [ ] Harvest worked-example commands in `docs/cli.md` produce the summarized
+      outputs using only generator-made maps and synthetic CON/ART inputs; no
+      real game map, ART, or GRP file is added to the repo.
+- [ ] The config/batch error paths are readable and use exit codes 1/2 as
+      documented (unknown config key, out-of-range config value, `--count 0`,
+      `--out` regular file with `--count > 1`, catalog flag without
+      `--catalog`).

@@ -196,30 +196,52 @@ fn problem(path: &str, line: u32, message: impl Into<String>) -> CatalogProblem 
     CatalogProblem::new(path, Some(line), None, message)
 }
 
+/// `data/name-patterns.toml`: top-level container of `[[pattern]]` tables.
+/// This is tool data for `init-catalog`, not a catalog file; `generate` never
+/// reads it. Patterns are tried in file order and the first match wins.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PatternDoc {
+    /// Optional array of table, schema spelling `pattern`.
     #[serde(default, rename = "pattern")]
     pattern: Vec<toml::Spanned<PatternRaw>>,
 }
 
+/// One `[[pattern]]` table. Unknown fields are errors; every problem is
+/// reported with the pattern table file and line.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PatternRaw {
+    /// Required match mode: `contains`, `prefix`, `suffix`, or `exact`.
+    /// Matching is case-sensitive against the `names.h` identifier.
     #[serde(rename = "match")]
     how: String,
+    /// Required non-empty text to match.
     text: String,
+    /// Required category: `pickup` or `decor`. Enemies come from CON, never
+    /// from a name pattern.
     category: String,
+    /// Optional pickup kind (`ammo`, `weapon`, `health`, `armor`, `key`,
+    /// `powerup`). Required when category = "pickup"; forbidden on decor.
     #[serde(default)]
     kind: Option<String>,
+    /// Optional `red` | `blue` | `yellow`. Required when kind = "key";
+    /// forbidden for other pickups and for decor.
     #[serde(default)]
     key_color: Option<String>,
+    /// Optional decor group string, default `"fixture"` when omitted. Only
+    /// valid on decor patterns; must be non-empty.
     #[serde(default)]
     group: Option<String>,
+    /// Optional decor placement (`corner`, `wall`, `center`, `scatter`),
+    /// default `scatter`. Only valid on decor patterns.
     #[serde(default)]
     placement: Option<String>,
+    /// Optional decor blocking flag, default false. Only valid on decor rows.
     #[serde(default)]
     blocking: Option<bool>,
+    /// Optional list of exact names this pattern must skip, default empty.
+    /// An excluded name can still match a later pattern.
     #[serde(default)]
     exclude: Vec<String>,
 }
