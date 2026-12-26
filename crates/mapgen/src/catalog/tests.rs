@@ -93,6 +93,7 @@ placement = \"scatter\"
 weight = 1
 clearance = 256
 blocking = true
+tile_height = 64
 reviewed = true
 "
 }
@@ -198,6 +199,7 @@ fn strict_catalog_resolves_names_and_keeps_file_order() {
         (0, 0)
     );
     assert!(catalog.selected_theme.is_none());
+    assert_eq!(catalog.effective_theme().unwrap().name, "fixture");
 }
 
 #[test]
@@ -513,6 +515,7 @@ fn theme_flag_selects_or_rejects() {
     options.theme = Some("fixture");
     let catalog = load_texts(&texts, &options).expect("known theme");
     assert_eq!(catalog.selected_theme.as_deref(), Some("fixture"));
+    assert_eq!(catalog.effective_theme().unwrap().name, "fixture");
 
     options.theme = Some("dungeon");
     let err = load_texts(&texts, &options).expect_err("unknown theme");
@@ -766,6 +769,85 @@ fn shipped_catalog_loads_strict_and_warns_that_it_is_unreviewed() {
     options.shareware_only = true;
     let err = load(&files, &options).expect_err("shareware is unknown");
     assert!(shown(&err).contains("after --shareware"), "{}", shown(&err));
+}
+
+#[test]
+fn missing_decor_tile_height_warns_and_uses_the_512px_fallback() {
+    let mut texts = ok_texts();
+    texts.decor = "\
+[[decor]]
+name = \"TREE1\"
+group = \"fixture\"
+placement = \"scatter\"
+weight = 1
+clearance = 256
+blocking = true
+reviewed = true
+"
+    .to_string();
+    let catalog = load_texts(&texts, &LoadOptions::strict()).expect("missing tile_height warns");
+    let decor = &catalog.decor[0];
+    assert_eq!(decor.tile_height, None);
+    assert_eq!(decor.effective_tile_height(), DEFAULT_DECOR_TILE_HEIGHT);
+    assert_eq!(decor.effective_tile_height(), 512);
+    let warnings = catalog
+        .warnings
+        .iter()
+        .map(|problem| problem.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(warnings.contains("tile_height"), "{warnings}");
+    assert!(warnings.contains("TREE1"), "{warnings}");
+    assert!(warnings.contains("512"), "{warnings}");
+}
+
+#[test]
+fn invalid_decor_tile_height_is_rejected() {
+    let mut texts = ok_texts();
+    for bad in ["0", "-3", "40000"] {
+        texts.decor = format!(
+            "\
+[[decor]]
+name = \"TREE1\"
+group = \"fixture\"
+placement = \"scatter\"
+weight = 1
+clearance = 256
+blocking = true
+tile_height = {bad}
+reviewed = true
+"
+        );
+        let err = load_texts(&texts, &LoadOptions::strict()).expect_err("bad tile_height");
+        assert_names_file_and_field(&err, "decor.toml", "tile_height");
+    }
+}
+
+#[test]
+fn explicit_decor_tile_height_is_kept() {
+    let mut texts = ok_texts();
+    texts.decor = "\
+[[decor]]
+name = \"TREE1\"
+group = \"fixture\"
+placement = \"scatter\"
+weight = 1
+clearance = 256
+blocking = true
+tile_height = 132
+reviewed = true
+"
+    .to_string();
+    let catalog = load_texts(&texts, &LoadOptions::strict()).expect("explicit height");
+    assert_eq!(catalog.decor[0].tile_height, Some(132));
+    assert_eq!(catalog.decor[0].effective_tile_height(), 132);
+    assert!(
+        !catalog
+            .warnings
+            .iter()
+            .any(|warning| warning.field.as_deref() == Some("tile_height")),
+        "explicit tile_height should not warn"
+    );
 }
 
 proptest::proptest! {

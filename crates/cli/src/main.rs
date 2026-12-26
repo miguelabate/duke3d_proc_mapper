@@ -76,14 +76,22 @@ enum Command {
         /// `--catalog`.
         #[arg(long, value_parser = parse_density)]
         decor: Option<f64>,
+        /// Number of secret rooms to tag with sector lotag 32767. Default 0.
+        #[arg(long, default_value_t = 0)]
+        secrets: u32,
+        /// Enable the key + locked-door system. Requires `--catalog` with a
+        /// `kind = "key"` pickup entry.
+        #[arg(long)]
+        keys: bool,
         /// Catalog directory. If omitted, the map uses the verified fixture
-        /// tiles, does not read `catalogs/`, and places no catalog sprites, so
-        /// existing goldens stay byte-identical. See docs/decisions.md.
-        /// Textures from the catalog are validated but not applied yet.
+        /// tiles, does not read `catalogs/`, and places no catalog sprites.
+        /// With `--catalog`, the strict loader runs and the selected theme's
+        /// textures, shade range, and lighting are applied. See
+        /// docs/decisions.md.
         #[arg(long)]
         catalog: Option<PathBuf>,
-        /// Theme name inside the catalog. Requires `--catalog`. Not applied
-        /// to geometry in this milestone.
+        /// Theme name inside the catalog. Requires `--catalog`. If omitted,
+        /// the catalog's first theme is used.
         #[arg(long)]
         theme: Option<String>,
         /// Keep only catalog entries with `shareware = true`, then require
@@ -150,6 +158,11 @@ enum Command {
         /// appears is marked `shareware = true`. Absence stays `"unknown"`.
         #[arg(long, action = clap::ArgAction::Append)]
         shareware_maps: Vec<PathBuf>,
+        /// Directory of ART files or explicit `TILES*.ART` files. Harvests
+        /// `tilesiz[picnum].y` into `tile_height` for drafted decor rows.
+        /// User-supplied files only; no ART/GRP is committed.
+        #[arg(long, action = clap::ArgAction::Append)]
+        art: Vec<PathBuf>,
         /// Name of the placeholder theme written when no harvested map uses it.
         #[arg(long, default_value = "default")]
         theme_name: String,
@@ -224,6 +237,8 @@ fn main() -> Result<()> {
             enemies,
             items,
             decor,
+            secrets,
+            keys,
             catalog,
             theme,
             shareware,
@@ -237,6 +252,11 @@ fn main() -> Result<()> {
             if catalog.is_none() && (enemies.is_some() || items.is_some() || decor.is_some()) {
                 bail!(
                     "--enemies, --items, and --decor require --catalog (without --catalog, generate keeps the verified fixture layout and places no catalog sprites)"
+                );
+            }
+            if catalog.is_none() && keys {
+                bail!(
+                    "--keys requires --catalog (keys come from pickups.toml kind = \"key\" entries)"
                 );
             }
             if catalog.is_none()
@@ -274,7 +294,9 @@ fn main() -> Result<()> {
                 enemies,
                 items,
                 decor,
-            )?;
+            )?
+            .with_features(keys, secrets);
+            params.check()?;
             let map = match loaded_catalog.as_ref() {
                 Some(catalog) => mapgen::generate_with_catalog(&params, catalog)?,
                 None => mapgen::generate(&params)?,
@@ -283,8 +305,8 @@ fn main() -> Result<()> {
                 &out,
                 &map,
                 &format!(
-                    "{rooms} rooms, {loops} extra loops, room size {}-{}, difficulty {}",
-                    room_size.min, room_size.max, difficulty
+                    "{rooms} rooms, {loops} extra loops, room size {}-{}, difficulty {}, secrets {}, keys {}",
+                    room_size.min, room_size.max, difficulty, secrets, keys
                 ),
             )
         }
@@ -304,6 +326,7 @@ fn main() -> Result<()> {
             con,
             harvest_maps,
             shareware_maps,
+            art,
             theme_name,
             patterns,
             merge,
@@ -315,6 +338,7 @@ fn main() -> Result<()> {
             con,
             harvest_maps,
             shareware_maps,
+            art,
             theme_name,
             patterns,
             merge,

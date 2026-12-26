@@ -14,6 +14,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod art;
 pub mod catalog;
 pub mod exit;
 pub mod fixture;
@@ -36,4 +37,4 @@ pub use params::{
 };
 pub use room::single_room;
 pub use two_rooms::two_rooms;
-pub use validate::{validate, ValidationError};
+pub use validate::{validate, validate_with_context, ValidationContext, ValidationError};

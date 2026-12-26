@@ -23,14 +23,34 @@
 //! Struct sizes are asserted by the mapfile tests; this function checks the
 //! counts and the geometry those bytes describe.
 
+use std::collections::BTreeMap;
+
+use crate::catalog::KeyColor;
 use crate::exit;
-use crate::fixture::NUKEBUTTON;
+use crate::fixture::{
+    ACCESSCARD, ACCESSSWITCH, ACCESSSWITCH2, ACTIVATOR, ACTIVATORLOCKED, NUKEBUTTON,
+    ST_CEILING_DOOR,
+};
 use crate::geometry::{clockdir, point_in_polygon, point_on_boundary, ClockDir};
 use crate::mapfile::{
     Map, MAP_VERSION, MAX_SECTORS, MAX_SPRITES, MAX_STATUS, MAX_TILES, MAX_WALLS,
 };
 use crate::populate::MIN_SPRITE_SPACING;
 use crate::portals::{self, PortalError};
+
+/// Extra facts the validator needs that are not stored in a v7 map.
+///
+/// `tile_heights` maps a sprite picnum to its ART pixel height
+/// (`tilesiz[picnum].y`). It lets the ceiling-clearance check know the
+/// rendered height of decor without hardcoding game asset numbers. The
+/// generator builds it from the loaded catalog's decor entries.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ValidationContext<'a> {
+    pub tile_heights: Option<&'a BTreeMap<i16, u32>>,
+    /// Picnums the loaded catalog uses for `kind = "key"` pickups. `None`
+    /// recognizes the verified `ACCESSCARD` fixture picnum.
+    pub key_picnums: Option<&'a [i16]>,
+}
 
 /// Why a map failed the milestone 1 checks.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -148,12 +168,47 @@ pub enum ValidationError {
     },
     #[error("sprites {a} and {b} are closer than the minimum spacing of {min} Build units")]
     SpriteSpacing { a: usize, b: usize, min: i32 },
+    #[error(
+        "sprite {sprite} rendered top z {top} pokes above sector {sector} ceiling z {ceiling_z}"
+    )]
+    SpriteCeilingClearance {
+        sprite: usize,
+        sector: usize,
+        top: i64,
+        ceiling_z: i32,
+    },
     #[error("map has no level exit (a NUKEBUTTON sprite the player can use)")]
     MissingExit,
     #[error("exit sprite {sprite} is not a usable nuke button: {reason}")]
     ExitMalformed { sprite: usize, reason: &'static str },
     #[error("exit in sector {sector} is not reachable from start sector {start} through portals")]
     ExitUnreachable { sector: usize, start: i16 },
+    #[error(
+        "exit sector {exit_sector} is not reachable from start sector {start} once locked doors require their keys"
+    )]
+    LockedExitUnreachable { exit_sector: usize, start: i16 },
+    #[error(
+        "key sprite {sprite} in sector {sector} (palette {palette}) is unreachable before its lock or at all"
+    )]
+    KeyUnreachable {
+        sprite: usize,
+        sector: usize,
+        palette: u8,
+    },
+    #[error(
+        "locked door sector {sector} needs palette {palette} but no matching key sprite exists"
+    )]
+    MissingKeyForLock { sector: usize, palette: u8 },
+    #[error(
+        "ACTIVATORLOCKED sprite {sprite} in sector {sector} has lotag {tag} with no matching ACCESSSWITCH wall/sprite"
+    )]
+    DoorLockWithoutSwitch {
+        sprite: usize,
+        sector: usize,
+        tag: i16,
+    },
+    #[error("ACTIVATORLOCKED sprite {sprite} sits in sector {sector}, which is not a door sector")]
+    ActivatorLockedOutsideDoor { sprite: usize, sector: usize },
     #[error("could not place the level exit: {0}")]
     ExitPlacement(String),
 }
@@ -161,6 +216,14 @@ pub enum ValidationError {
 /// Run the milestone 1 checks. Returns the same map only by not erroring;
 /// callers that build maps should refuse to return one when this fails.
 pub fn validate(map: &Map) -> Result<(), ValidationError> {
+    validate_with_context(map, &ValidationContext::default())
+}
+
+/// Like [`validate`], with extra tile-height facts from a loaded catalog.
+pub fn validate_with_context(
+    map: &Map,
+    context: &ValidationContext<'_>,
+) -> Result<(), ValidationError> {
     if map.version != MAP_VERSION {
         return Err(ValidationError::BadVersion { found: map.version });
     }
@@ -193,7 +256,14 @@ pub fn validate(map: &Map) -> Result<(), ValidationError> {
             });
         }
         // Build z grows downward, so a walkable sector has ceiling_z < floor_z.
-        if sector.ceiling_z.get() >= sector.floor_z.get() {
+        // A closed ST_20 ceiling door is the one structural exception: its
+        // ceiling rests on the floor (`ceilingz == floorz`); it opens upward
+        // when used. A door with ceiling below floor (inverted) still fails.
+        let closed_door =
+            is_door_lotag(sector.lotag) && sector.ceiling_z.get() == sector.floor_z.get();
+        if sector.ceiling_z.get() > sector.floor_z.get()
+            || (sector.ceiling_z.get() == sector.floor_z.get() && !closed_door)
+        {
             return Err(ValidationError::CeilingNotAboveFloor {
                 sector: index,
                 ceiling_z: sector.ceiling_z.get(),
@@ -224,12 +294,181 @@ pub fn validate(map: &Map) -> Result<(), ValidationError> {
     // Sprites first, so a button sitting on a wall or in the wrong sector is
     // reported as that, not as a missing exit. The exit's sector is then the
     // target of the portal walk.
-    check_sprites(map)?;
+    check_sprites(map, context)?;
     let exit_sector = check_exit(map)?;
     // After portals and the start sector are known to be consistent. A sector
     // with no `nextsector` link back to the start cannot be walked into. The
     // exit check is the milestone 4 rule; the all-sector check stays.
     check_reachable(map, exit_sector)?;
+    // Milestone 8: every key must be reachable before any door locked by that
+    // key, and the exit must remain reachable once keys are collected.
+    check_key_before_lock(map, exit_sector, context)?;
+    Ok(())
+}
+
+fn is_door_lotag(lotag: i16) -> bool {
+    (lotag & 0xff) == ST_CEILING_DOOR
+}
+
+fn key_color_from_palette(pal: u8) -> Option<KeyColor> {
+    [KeyColor::Blue, KeyColor::Red, KeyColor::Yellow]
+        .into_iter()
+        .find(|color| color.palette() == pal)
+}
+
+/// Key-before-lock validation (SPEC.md section 8.4).
+///
+/// Door locks are discovered from the engine wiring we generate: a door
+/// sector containing an `ACTIVATORLOCKED` sprite whose `lotag` matches an
+/// `ACCESSSWITCH` wall/sprite, whose `pal` names the key color. Keys are
+/// sprites with a catalog key picnum and a valid key palette. A progressive
+/// graph search from the player start may cross a locked door only after a
+/// key of its color has been reached; it must reach every key and the exit.
+fn check_key_before_lock(
+    map: &Map,
+    exit_sector: usize,
+    context: &ValidationContext<'_>,
+) -> Result<(), ValidationError> {
+    let default_key_picnums = [ACCESSCARD.get()];
+    let key_picnums: &[i16] = context.key_picnums.unwrap_or(&default_key_picnums);
+
+    // tag -> key color from ACCESSSWITCH walls and sprites.
+    let mut switch_colors: BTreeMap<i16, KeyColor> = BTreeMap::new();
+    for wall in &map.walls {
+        if (wall.picnum == ACCESSSWITCH || wall.picnum == ACCESSSWITCH2) && wall.lotag != 0 {
+            if let Some(color) = key_color_from_palette(wall.pal) {
+                switch_colors.entry(wall.lotag).or_insert(color);
+            }
+        }
+    }
+    for sprite in &map.sprites {
+        if (sprite.picnum == ACCESSSWITCH || sprite.picnum == ACCESSSWITCH2) && sprite.lotag != 0 {
+            if let Some(color) = key_color_from_palette(sprite.pal) {
+                switch_colors.entry(sprite.lotag).or_insert(color);
+            }
+        }
+    }
+
+    // Door sector -> lock color via ACTIVATORLOCKED sprites.
+    let mut door_locks: BTreeMap<usize, KeyColor> = BTreeMap::new();
+    for (index, sprite) in map.sprites.iter().enumerate() {
+        if sprite.picnum != ACTIVATORLOCKED {
+            continue;
+        }
+        let sector = sprite.sectnum as usize;
+        if !is_door_lotag(map.sectors[sector].lotag) {
+            return Err(ValidationError::ActivatorLockedOutsideDoor {
+                sprite: index,
+                sector,
+            });
+        }
+        let Some(&color) = switch_colors.get(&sprite.lotag) else {
+            return Err(ValidationError::DoorLockWithoutSwitch {
+                sprite: index,
+                sector,
+                tag: sprite.lotag,
+            });
+        };
+        door_locks.insert(sector, color);
+    }
+
+    struct KeySprite {
+        sprite: usize,
+        sector: usize,
+        color: KeyColor,
+    }
+    let mut keys = Vec::new();
+    for (index, sprite) in map.sprites.iter().enumerate() {
+        if !key_picnums.contains(&sprite.picnum.get()) {
+            continue;
+        }
+        if let Some(color) = key_color_from_palette(sprite.pal) {
+            keys.push(KeySprite {
+                sprite: index,
+                sector: sprite.sectnum as usize,
+                color,
+            });
+        }
+    }
+
+    if door_locks.is_empty() && keys.is_empty() {
+        return Ok(());
+    }
+    // A locked door with no key of its color anywhere is malformed even if
+    // an alternate route reaches the exit.
+    for (&sector, &color) in &door_locks {
+        if !keys.iter().any(|key| key.color == color) {
+            return Err(ValidationError::MissingKeyForLock {
+                sector,
+                palette: color.palette(),
+            });
+        }
+    }
+
+    let reachable_with = |collected: &[KeyColor]| -> Vec<bool> {
+        let sector_count = map.sectors.len();
+        let start = map.start.sector as usize;
+        let mut seen = vec![false; sector_count];
+        if start >= sector_count {
+            return seen;
+        }
+        seen[start] = true;
+        let mut queue = std::collections::VecDeque::new();
+        queue.push_back(start);
+        while let Some(sector_index) = queue.pop_front() {
+            let sector = &map.sectors[sector_index];
+            let begin = sector.wallptr as usize;
+            let end = begin + sector.wallnum as usize;
+            for wall in &map.walls[begin..end] {
+                if wall.nextsector < 0 {
+                    continue;
+                }
+                let next = wall.nextsector as usize;
+                if next >= sector_count || seen[next] {
+                    continue;
+                }
+                if let Some(lock_color) = door_locks.get(&next) {
+                    if !collected.contains(lock_color) {
+                        continue;
+                    }
+                }
+                seen[next] = true;
+                queue.push_back(next);
+            }
+        }
+        seen
+    };
+
+    let mut collected: Vec<KeyColor> = Vec::new();
+    loop {
+        let reachable = reachable_with(&collected);
+        let mut changed = false;
+        for key in &keys {
+            if !collected.contains(&key.color) && reachable[key.sector] {
+                collected.push(key.color);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let reachable = reachable_with(&collected);
+    if exit_sector >= reachable.len() || !reachable[exit_sector] {
+        return Err(ValidationError::LockedExitUnreachable {
+            exit_sector,
+            start: map.start.sector,
+        });
+    }
+    for key in &keys {
+        if !reachable[key.sector] {
+            return Err(ValidationError::KeyUnreachable {
+                sprite: key.sprite,
+                sector: key.sector,
+                palette: key.color.palette(),
+            });
+        }
+    }
     Ok(())
 }
 
@@ -381,7 +620,7 @@ fn check_start(map: &Map) -> Result<(), ValidationError> {
 /// but not past either plane. The exit button sits above the floor; that
 /// stricter offset is [`exit::field_defect`], not this check, so a later
 /// floor sprite does not have to weaken it.
-fn check_sprites(map: &Map) -> Result<(), ValidationError> {
+fn check_sprites(map: &Map, context: &ValidationContext<'_>) -> Result<(), ValidationError> {
     for (index, sprite) in map.sprites.iter().enumerate() {
         check_picnum(sprite.picnum.get(), "sprite")?;
         if sprite.statnum < 0 || sprite.statnum >= MAX_STATUS {
@@ -428,8 +667,14 @@ fn check_sprites(map: &Map) -> Result<(), ValidationError> {
         let ceiling_z = sector.ceiling_z.get();
         let floor_z = sector.floor_z.get();
         // z grows downward. On the floor is inside; past the floor, or on
-        // or above the ceiling, is not.
-        if z <= ceiling_z || z > floor_z {
+        // or above the ceiling, is not. An invisible ACTIVATORLOCKED companion
+        // lives inside a zero-height closed door sector at floor z; allow
+        // exactly that structural case.
+        let closed_door_companion = is_door_lotag(sector.lotag)
+            && ceiling_z == floor_z
+            && z == floor_z
+            && (sprite.picnum == ACTIVATOR || sprite.picnum == ACTIVATORLOCKED);
+        if (z <= ceiling_z || z > floor_z) && !closed_door_companion {
             return Err(ValidationError::SpriteZ {
                 sprite: index,
                 sector: claimed,
@@ -437,6 +682,30 @@ fn check_sprites(map: &Map) -> Result<(), ValidationError> {
                 ceiling_z,
                 floor_z,
             });
+        }
+        // SPEC.md section 8.2: with a known tile height, the rendered sprite
+        // top (spriteheightofsptr, engine.cpp:12590) must not poke above the
+        // sector ceiling. `cstat & 128` centers the sprite vertically, so its
+        // top is half the rendered height above z; otherwise the full height
+        // is above z.
+        if let Some(heights) = context.tile_heights {
+            if let Some(&tile_height) = heights.get(&sprite.picnum.get()) {
+                let rendered_height = i64::from(tile_height) * i64::from(sprite.yrepeat) * 4;
+                let z_i64 = i64::from(z);
+                let top = if sprite.cstat & 128 != 0 {
+                    z_i64 - rendered_height / 2
+                } else {
+                    z_i64 - rendered_height
+                };
+                if top < i64::from(ceiling_z) {
+                    return Err(ValidationError::SpriteCeilingClearance {
+                        sprite: index,
+                        sector: claimed,
+                        top,
+                        ceiling_z,
+                    });
+                }
+            }
         }
     }
     check_sprite_spacing(map)?;
@@ -868,6 +1137,286 @@ mod tests {
         assert!(matches!(
             validate(&map),
             Err(ValidationError::SpriteZ { sprite: 0, .. })
+        ));
+    }
+
+    #[test]
+    fn a_sprite_poking_above_the_ceiling_fails_and_a_fitting_one_passes() {
+        // A 1024x1024 room gives the extra sprite enough spacing (>= 256
+        // Build units) from the exit sprite at the center.
+        let floor_z = ScaledZ::from_pixels(32);
+        let mut map = Map {
+            version: MAP_VERSION,
+            start: PlayerStart {
+                x: BuildXy::new(512),
+                y: BuildXy::new(512),
+                z: ScaledZ::new(0),
+                angle: BuildAngle::canonical(0).unwrap(),
+                sector: 0,
+            },
+            sectors: vec![sector(4)],
+            walls: vec![
+                wall(0, 0, 1),
+                wall(1024, 0, 2),
+                wall(1024, 1024, 3),
+                wall(0, 1024, 0),
+            ],
+            sprites: vec![exit::sprite_at(
+                BuildXy::new(512),
+                BuildXy::new(512),
+                floor_z,
+                0,
+                0,
+            )],
+        };
+        let mut sprite = map.sprites[0];
+        sprite.x = BuildXy::new(200);
+        sprite.y = BuildXy::new(200);
+        sprite.picnum = PicNum::new(1);
+        sprite.cstat = 0;
+        sprite.yrepeat = 64;
+        sprite.z = floor_z;
+        map.sprites.push(sprite);
+        let mut heights = BTreeMap::new();
+        // 100 px * yrepeat 64 * 4 = 25,600 stored; room clearance is 64 px
+        // (16,384 stored), so the rendered top is above the ceiling.
+        heights.insert(1i16, 100u32);
+        let context = ValidationContext {
+            tile_heights: Some(&heights),
+            ..ValidationContext::default()
+        };
+        assert!(matches!(
+            validate_with_context(&map, &context),
+            Err(ValidationError::SpriteCeilingClearance {
+                sprite: 1,
+                sector: 0,
+                ..
+            })
+        ));
+
+        // 50 px fits inside the 64 px room clearance.
+        heights.insert(1i16, 50u32);
+        let context = ValidationContext {
+            tile_heights: Some(&heights),
+            ..ValidationContext::default()
+        };
+        assert!(validate_with_context(&map, &context).is_ok());
+
+        // With cstat bit 7 (128), the sprite is centered on z: half height is
+        // above z. 100 px (50 px above z) still fits in the 64 px room.
+        heights.insert(1i16, 100u32);
+        map.sprites[1].cstat = 128;
+        let context = ValidationContext {
+            tile_heights: Some(&heights),
+            ..ValidationContext::default()
+        };
+        assert!(validate_with_context(&map, &context).is_ok());
+
+        // Make it clearly taller than the centered space allows.
+        heights.insert(1i16, 200u32);
+        let context = ValidationContext {
+            tile_heights: Some(&heights),
+            ..ValidationContext::default()
+        };
+        assert!(matches!(
+            validate_with_context(&map, &context),
+            Err(ValidationError::SpriteCeilingClearance { sprite: 1, .. })
+        ));
+    }
+
+    #[test]
+    fn unknown_height_fallback_rejects_a_clipping_decor_sprite() {
+        // Same 1024x1024 room as the clearance test. A decor sprite whose
+        // catalog row omitted tile_height gets the 512 px fallback in both
+        // placement and validation; with yrepeat 64 it cannot fit a 64 px
+        // room, so the validator must reject it.
+        let floor_z = ScaledZ::from_pixels(32);
+        let mut map = Map {
+            version: MAP_VERSION,
+            start: PlayerStart {
+                x: BuildXy::new(512),
+                y: BuildXy::new(512),
+                z: ScaledZ::new(0),
+                angle: BuildAngle::canonical(0).unwrap(),
+                sector: 0,
+            },
+            sectors: vec![sector(4)],
+            walls: vec![
+                wall(0, 0, 1),
+                wall(1024, 0, 2),
+                wall(1024, 1024, 3),
+                wall(0, 1024, 0),
+            ],
+            sprites: vec![exit::sprite_at(
+                BuildXy::new(512),
+                BuildXy::new(512),
+                floor_z,
+                0,
+                0,
+            )],
+        };
+        let mut decor = map.sprites[0];
+        decor.x = BuildXy::new(200);
+        decor.y = BuildXy::new(200);
+        decor.picnum = PicNum::new(908);
+        decor.cstat = 0;
+        decor.yrepeat = 64;
+        decor.z = floor_z;
+        map.sprites.push(decor);
+        let mut heights = BTreeMap::new();
+        heights.insert(908i16, crate::catalog::DEFAULT_DECOR_TILE_HEIGHT);
+        let context = ValidationContext {
+            tile_heights: Some(&heights),
+            ..ValidationContext::default()
+        };
+        assert!(matches!(
+            validate_with_context(&map, &context),
+            Err(ValidationError::SpriteCeilingClearance { sprite: 1, .. })
+        ));
+    }
+
+    fn locked_door_map(key_in_start: bool, exit_in_start_room: bool) -> Map {
+        let floor = ScaledZ::from_pixels(32);
+        let ceiling = ScaledZ::from_pixels(-32);
+        let mut room0 = sector(4);
+        room0.ceiling_z = ceiling;
+        room0.floor_z = floor;
+        let mut door_sector = sector(4);
+        door_sector.wallptr = 4;
+        door_sector.ceiling_z = floor;
+        door_sector.floor_z = floor;
+        door_sector.lotag = crate::fixture::ST_CEILING_DOOR;
+        let mut room2 = sector(4);
+        room2.wallptr = 8;
+        room2.ceiling_z = ceiling;
+        room2.floor_z = floor;
+
+        let mut walls = vec![
+            wall(0, 0, 1),
+            wall(1024, 0, 2),
+            wall(1024, 1024, 3),
+            wall(0, 1024, 0),
+            wall(1024, 0, 5),
+            wall(2048, 0, 6),
+            wall(2048, 1024, 7),
+            wall(1024, 1024, 4),
+            wall(2048, 0, 9),
+            wall(3072, 0, 10),
+            wall(3072, 1024, 11),
+            wall(2048, 1024, 8),
+        ];
+        // Portals: room0 east w1 <-> door west w7, door east w5 <-> room2 west w11.
+        walls[1].nextwall = 7;
+        walls[1].nextsector = 1;
+        walls[7].nextwall = 1;
+        walls[7].nextsector = 0;
+        walls[5].nextwall = 11;
+        walls[5].nextsector = 2;
+        walls[11].nextwall = 5;
+        walls[11].nextsector = 1;
+        // Access switch wall in room0 with blue key pal (0) and tag 10.
+        walls[3].picnum = ACCESSSWITCH;
+        walls[3].pal = 0;
+        walls[3].lotag = 10;
+
+        let exit_sector = if exit_in_start_room { 0 } else { 2 };
+        let exit_xy = if exit_in_start_room {
+            (BuildXy::new(800), BuildXy::new(800))
+        } else {
+            (BuildXy::new(2560), BuildXy::new(512))
+        };
+        let mut sprites = vec![exit::sprite_at(exit_xy.0, exit_xy.1, floor, 0, exit_sector)];
+        // ACTIVATORLOCKED companion inside the door sector (z on the closed
+        // door's floor/ceiling plane is the structural allowance).
+        let mut activator = sprites[0];
+        activator.x = BuildXy::new(1536);
+        activator.y = BuildXy::new(512);
+        activator.z = floor;
+        activator.picnum = ACTIVATORLOCKED;
+        activator.cstat = 0;
+        activator.lotag = 10;
+        activator.sectnum = 1;
+        sprites.push(activator);
+        // Blue keycard.
+        let mut key = sprites[0];
+        key.z = floor;
+        key.picnum = ACCESSCARD;
+        key.pal = 0;
+        key.cstat = 0;
+        key.lotag = 0;
+        if key_in_start {
+            key.x = BuildXy::new(300);
+            key.y = BuildXy::new(300);
+            key.sectnum = 0;
+        } else {
+            key.x = BuildXy::new(2300);
+            key.y = BuildXy::new(300);
+            key.sectnum = 2;
+        }
+        sprites.push(key);
+
+        Map {
+            version: MAP_VERSION,
+            start: PlayerStart {
+                x: BuildXy::new(512),
+                y: BuildXy::new(512),
+                z: ScaledZ::new(0),
+                angle: BuildAngle::canonical(0).unwrap(),
+                sector: 0,
+            },
+            sectors: vec![room0, door_sector, room2],
+            walls,
+            sprites,
+        }
+    }
+
+    #[test]
+    fn key_before_lock_passes_when_the_key_is_reachable_before_the_door() {
+        let map = locked_door_map(true, false);
+        assert!(validate(&map).is_ok(), "{:?}", validate(&map));
+    }
+
+    #[test]
+    fn an_unreachable_key_behind_its_own_lock_fails() {
+        let map = locked_door_map(false, false);
+        assert!(matches!(
+            validate(&map),
+            Err(ValidationError::LockedExitUnreachable { .. })
+        ));
+        // If the exit is in the start room, the key behind the lock is still
+        // reported as unreachable.
+        let map = locked_door_map(false, true);
+        assert!(matches!(
+            validate(&map),
+            Err(ValidationError::KeyUnreachable {
+                sector: 2,
+                palette: 0,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_lock_without_a_key_or_switch_fails() {
+        let mut map = locked_door_map(true, false);
+        map.sprites.retain(|sprite| sprite.picnum != ACCESSCARD);
+        assert!(matches!(
+            validate(&map),
+            Err(ValidationError::MissingKeyForLock {
+                sector: 1,
+                palette: 0
+            })
+        ));
+
+        let mut map = locked_door_map(true, false);
+        map.walls[3].lotag = 0;
+        assert!(matches!(
+            validate(&map),
+            Err(ValidationError::DoorLockWithoutSwitch {
+                sprite: 1,
+                sector: 1,
+                tag: 10
+            })
         ));
     }
 

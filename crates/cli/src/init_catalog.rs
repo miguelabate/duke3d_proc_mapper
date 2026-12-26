@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use mapgen::catalog::{
-    self, CatalogText, ExistingCatalog, HarvestedMap, InitCatalogRequest, DECOR_FILE, ENEMIES_FILE,
-    PICKUPS_FILE, RESOLVED_NAMES_FILE, THEMES_FILE, UNCLASSIFIED_FILE,
+    self, ArtTileSource, CatalogText, ExistingCatalog, HarvestedMap, InitCatalogRequest,
+    DECOR_FILE, ENEMIES_FILE, PICKUPS_FILE, RESOLVED_NAMES_FILE, THEMES_FILE, UNCLASSIFIED_FILE,
 };
 use mapgen::mapfile::Map;
 
@@ -32,6 +32,7 @@ pub struct InitArgs {
     pub con: Vec<PathBuf>,
     pub harvest_maps: Vec<PathBuf>,
     pub shareware_maps: Vec<PathBuf>,
+    pub art: Vec<PathBuf>,
     pub theme_name: String,
     pub patterns: Option<PathBuf>,
     pub merge: bool,
@@ -57,6 +58,7 @@ pub fn run(args: &InitArgs) -> Result<()> {
     let patterns_text = read_utf8(&patterns_path)?;
     let con_texts = read_all(&args.con)?;
     let maps = load_maps(&args.harvest_maps, &args.shareware_maps)?;
+    let art_files = load_art_files(&args.art)?;
 
     let names_label = args.names_h.display().to_string();
     let patterns_label = patterns_path.display().to_string();
@@ -76,6 +78,13 @@ pub fn run(args: &InitArgs) -> Result<()> {
             label: map.label.as_str(),
             map: &map.parsed,
             shareware: map.shareware,
+        })
+        .collect();
+    let art_refs: Vec<ArtTileSource<'_>> = art_files
+        .iter()
+        .map(|art| ArtTileSource {
+            path: &art.label,
+            heights: &art.heights,
         })
         .collect();
 
@@ -106,6 +115,7 @@ pub fn run(args: &InitArgs) -> Result<()> {
             text: &patterns_text,
         },
         harvest_maps: &harvest_refs,
+        art: &art_refs,
         theme_name: &args.theme_name,
         tool_version: env!("CARGO_PKG_VERSION"),
         existing,
@@ -153,6 +163,63 @@ pub fn run(args: &InitArgs) -> Result<()> {
     );
     println!("{}", draft.summary);
     Ok(())
+}
+
+struct LoadedArt {
+    label: String,
+    heights: std::collections::BTreeMap<i16, u16>,
+}
+
+/// `--art` accepts a directory of `*.ART` files or explicit ART files. File
+/// bytes are read here; the library parses the Build ART v1 header purely.
+fn load_art_files(paths: &[PathBuf]) -> Result<Vec<LoadedArt>> {
+    let mut loaded = Vec::new();
+    for path in paths {
+        if path.is_dir() {
+            let mut files = Vec::new();
+            for entry in fs::read_dir(path)
+                .with_context(|| format!("could not read directory {}", path.display()))?
+            {
+                let entry = entry.with_context(|| format!("could not read {}", path.display()))?;
+                let child = entry.path();
+                if child.is_file() && is_art_name(&child) {
+                    files.push(child);
+                }
+            }
+            files.sort();
+            if files.is_empty() {
+                bail!("{} contains no .ART files", path.display());
+            }
+            for child in files {
+                loaded.push(read_one_art(&child)?);
+            }
+            continue;
+        }
+        if !path.exists() {
+            bail!("ART path {} does not exist", path.display());
+        }
+        if !path.is_file() {
+            bail!("ART path {} is not a file", path.display());
+        }
+        loaded.push(read_one_art(path)?);
+    }
+    Ok(loaded)
+}
+
+fn read_one_art(path: &Path) -> Result<LoadedArt> {
+    let bytes = fs::read(path).with_context(|| format!("could not read {}", path.display()))?;
+    let heights = mapgen::art::parse_art_v1(&bytes)
+        .with_context(|| format!("could not parse {} as a Build ART v1 file", path.display()))?;
+    Ok(LoadedArt {
+        label: path.display().to_string(),
+        heights,
+    })
+}
+
+fn is_art_name(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("art"))
 }
 
 struct LoadedMap {

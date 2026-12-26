@@ -213,6 +213,112 @@ fn harvest_a_map_written_by_the_generator() {
     assert!(themes.contains("placeholder = true"), "{themes}");
 }
 
+fn synthetic_art(tilestart: i32, tiles: &[(i16, i16)]) -> Vec<u8> {
+    let tileend = tilestart + tiles.len() as i32 - 1;
+    let mut out = Vec::new();
+    out.extend_from_slice(&1i32.to_le_bytes());
+    out.extend_from_slice(&(tiles.len() as i32).to_le_bytes());
+    out.extend_from_slice(&tilestart.to_le_bytes());
+    out.extend_from_slice(&tileend.to_le_bytes());
+    for &(w, _) in tiles {
+        out.extend_from_slice(&w.to_le_bytes());
+    }
+    for &(_, h) in tiles {
+        out.extend_from_slice(&h.to_le_bytes());
+    }
+    for _ in tiles {
+        out.extend_from_slice(&0u32.to_le_bytes());
+    }
+    out
+}
+
+#[test]
+fn art_harvests_decor_tile_height_from_a_directory() {
+    let dir = tmp("init_art");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("names.h"),
+        "#define TREE1 908\n#define BRICK 626\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("patterns.toml"),
+        "[[pattern]]\nmatch = \"exact\"\ntext = \"TREE1\"\ncategory = \"decor\"\ngroup = \"outdoor\"\nplacement = \"corner\"\nblocking = true\n",
+    )
+    .unwrap();
+    let art_dir = dir.join("art");
+    std::fs::create_dir_all(&art_dir).unwrap();
+    // Tile 908 is 64x132 in this tiny synthetic ART v1 file.
+    std::fs::write(
+        art_dir.join("TILES000.ART"),
+        synthetic_art(
+            900,
+            &[
+                (16, 16),
+                (16, 16),
+                (16, 16),
+                (16, 16),
+                (16, 16),
+                (16, 16),
+                (16, 16),
+                (16, 16),
+                (64, 132),
+            ],
+        ),
+    )
+    .unwrap();
+    let out = dir.join("catalog");
+    let output = run(&[
+        "init-catalog".into(),
+        "--names-h".into(),
+        dir.join("names.h").display().to_string(),
+        "--patterns".into(),
+        dir.join("patterns.toml").display().to_string(),
+        "--art".into(),
+        art_dir.display().to_string(),
+        "--out".into(),
+        out.display().to_string(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let decor = std::fs::read_to_string(out.join("decor.toml")).unwrap();
+    assert!(decor.contains("name = \"TREE1\""), "{decor}");
+    assert!(decor.contains("tile_height = 132"), "{decor}");
+    assert!(
+        decor.contains("art=TILES000.ART") || decor.contains("art=\""),
+        "header should record the art input: {decor}"
+    );
+}
+
+#[test]
+fn art_parse_errors_are_readable() {
+    let dir = tmp("init_art_bad");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("names.h"), "#define TREE1 908\n").unwrap();
+    std::fs::write(dir.join("patterns.toml"), "").unwrap();
+    let bad = dir.join("TILES000.ART");
+    std::fs::write(&bad, b"not an art file").unwrap();
+    let out = dir.join("catalog");
+    let output = run(&[
+        "init-catalog".into(),
+        "--names-h".into(),
+        dir.join("names.h").display().to_string(),
+        "--patterns".into(),
+        dir.join("patterns.toml").display().to_string(),
+        "--art".into(),
+        bad.display().to_string(),
+        "--out".into(),
+        out.display().to_string(),
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("TILES000.ART"), "{stderr}");
+    assert!(!out.exists());
+}
+
 #[test]
 fn a_missing_names_h_is_an_error_and_does_not_touch_the_shipped_catalog() {
     let shipped = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../catalogs/enemies.toml");

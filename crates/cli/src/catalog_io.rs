@@ -4,9 +4,9 @@
 //! [`mapgen::catalog::load`] in strict mode. `unclassified.toml` is skipped
 //! on purpose: SPEC.md section 14.1 says generate ignores it.
 //!
-//! A successful load returns the [`Catalog`] to the caller, which populates
-//! enemies, pickups, and decor from it (milestone 7). Theme tiles are still
-//! not applied to geometry until milestone 8. See `docs/decisions.md`.
+//! A successful load returns the [`Catalog`] to the caller, which applies the
+//! effective theme (tiles, shade range, visibility) and populates enemies,
+//! pickups, decor, keys, and locked doors from it. See `docs/decisions.md`.
 
 use std::path::{Path, PathBuf};
 
@@ -96,11 +96,11 @@ pub fn load_for_generate(request: &CatalogRequest) -> Result<Catalog> {
         eprintln!("warning: {warning}");
     }
     let theme = catalog
-        .selected_theme
-        .as_deref()
-        .unwrap_or("(none selected)");
+        .effective_theme()
+        .map(|theme| theme.name.as_str())
+        .unwrap_or("(none)");
     eprintln!(
-        "catalog: loaded {} theme(s), {} enemies, {} pickups, {} decor from {} (theme {theme}; textures are not applied to the map in this milestone; enemies, pickups, and decor are placed)",
+        "catalog: loaded {} theme(s), {} enemies, {} pickups, {} decor from {} (theme {theme}; applying theme textures and lighting and placing sprites)",
         catalog.themes.len(),
         catalog.enemies.len(),
         catalog.pickups.len(),

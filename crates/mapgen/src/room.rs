@@ -20,9 +20,37 @@ use crate::validate::{self, ValidationError};
 /// `fixrepeats` then sets `xrepeat` from the wall length and this value.
 pub(crate) const EDITOR_YREPEAT: u8 = 8;
 
-/// Half-height, in editor pixels, of a sector Mapster32 creates from scratch
-/// (`ceilingz = -(32<<8)`, `floorz = (32<<8)` in `build.cpp`).
-pub(crate) const EDITOR_HALF_HEIGHT_PIXELS: i32 = 32;
+/// Default floor-to-ceiling room height, in editor pixels (milestone 8, revised
+/// after the M8 playtest).
+///
+/// Milestones 1-7 used Mapster32's new-sector default (`±32<<8`, 64 pixels),
+/// then PR #9 raised it to 128 pixels. The M8 playtest showed that 128 px was
+/// still too low for tall decor (`TREE1` is 127 ART pixels tall plus its
+/// `picanm.yofs` shift) once height variation lowered rooms and corridors.
+/// SPEC.md section 11.8 now sets the default to `256 << 8` stored z-units
+/// (256 editor pixels). The hand-built rooms are centered on z=0, so each half
+/// is 128 editor pixels.
+pub(crate) const DEFAULT_ROOM_HEIGHT_PIXELS: i32 = 256;
+
+/// Half of [`DEFAULT_ROOM_HEIGHT_PIXELS`]: floor at `+128<<8`, ceiling at
+/// `-128<<8`. Also the base floor elevation for generated height variation.
+pub(crate) const DEFAULT_HALF_HEIGHT_PIXELS: i32 = DEFAULT_ROOM_HEIGHT_PIXELS / 2;
+
+/// Smallest walkable floor-to-ceiling clearance allowed in any generated room
+/// or corridor: `192 << 8` stored z-units (192 editor pixels). SPEC.md 11.8,
+/// superseding the PR #9 80-pixel minimum after the M8 playtest. Duke stands
+/// 38 pixels tall (`player.h` `PHEIGHT`) and `clipmove` receives a 4-pixel
+/// ceiling tolerance (`player.cpp` around line 5773). 192 leaves room for the
+/// tallest shipped decor (`TREE1`, 127 px + 1 px tile y-offset) plus the 4 px
+/// ceiling margin and jumping.
+pub(crate) const MIN_CLEARANCE_PIXELS: i32 = 192;
+
+/// Conservative maximum floor step between adjacent sectors, in editor
+/// pixels. Duke's standing `autostep` is `20 << 8` (`premap.cpp` lines
+/// 681-682; `player.cpp` line 5062), so 16 pixels stays comfortably inside
+/// the verified walk-up limit while still giving rooms visible elevation
+/// variation. See `docs/verify.md`.
+pub(crate) const MAX_FLOOR_STEP_PIXELS: i32 = 16;
 
 /// Duke's default `floorzoffset` (`premap.cpp` `P_ResetOffsets`: `40 << 8`).
 /// The standing camera is this many pixels above the floor. `player.cpp`
@@ -91,11 +119,11 @@ fn build_room() -> Result<Map, PlaceError> {
         });
     }
 
-    let ceiling_z = ScaledZ::from_pixels(-EDITOR_HALF_HEIGHT_PIXELS);
-    let floor_z = ScaledZ::from_pixels(EDITOR_HALF_HEIGHT_PIXELS);
-    // Standing eye height: floor minus Duke's floorzoffset. With the editor
-    // default floor at +32 pixels, that is -8 pixels, still above the ceiling.
-    let start_z = ScaledZ::from_pixels(EDITOR_HALF_HEIGHT_PIXELS - STANDING_OFFSET_PIXELS);
+    let ceiling_z = ScaledZ::from_pixels(-DEFAULT_HALF_HEIGHT_PIXELS);
+    let floor_z = ScaledZ::from_pixels(DEFAULT_HALF_HEIGHT_PIXELS);
+    // Standing eye height: floor minus Duke's floorzoffset. With the default
+    // floor at +128 pixels, that is +88 pixels, well below the ceiling (-128).
+    let start_z = ScaledZ::from_pixels(DEFAULT_HALF_HEIGHT_PIXELS - STANDING_OFFSET_PIXELS);
     // One room, so this is the exit room. Facing +X breaks the equal-distance
     // tie onto the east wall. The button faces back into the room.
     let exit = exit::place_in_sector(
@@ -203,9 +231,14 @@ mod tests {
         assert_eq!(map.start.x.get(), 0);
         assert_eq!(map.start.y.get(), 0);
         assert_eq!(map.start.angle.get(), 0);
-        assert_eq!(map.start.z, ScaledZ::from_pixels(-8));
-        assert_eq!(map.sectors[0].ceiling_z, ScaledZ::from_pixels(-32));
-        assert_eq!(map.sectors[0].floor_z, ScaledZ::from_pixels(32));
+        assert_eq!(map.start.z, ScaledZ::from_pixels(88));
+        assert_eq!(map.sectors[0].ceiling_z, ScaledZ::from_pixels(-128));
+        assert_eq!(map.sectors[0].floor_z, ScaledZ::from_pixels(128));
+        assert_eq!(
+            map.sectors[0].floor_z.get() - map.sectors[0].ceiling_z.get(),
+            256 << 8,
+            "default room height is 256 editor pixels"
+        );
         assert_eq!(map.sectors[0].ceiling_picnum, BRICK);
         assert_eq!(map.sectors[0].floor_picnum, BRICK);
         assert_eq!(map.sectors[0].lotag, 0);
@@ -239,7 +272,7 @@ mod tests {
         assert_eq!(&first[0..4], &7i32.to_le_bytes());
         assert_eq!(
             &first[12..16],
-            &ScaledZ::from_pixels(-8).get().to_le_bytes()
+            &ScaledZ::from_pixels(88).get().to_le_bytes()
         );
     }
 }

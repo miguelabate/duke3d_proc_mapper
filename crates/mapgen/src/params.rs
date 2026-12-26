@@ -65,6 +65,24 @@ pub enum GenerateError {
     Difficulty(u8),
     #[error("{name} density must be between 0.0 and 1.0, got {value}")]
     Density { name: &'static str, value: f64 },
+    #[error("--keys requires a catalog with a kind = \"key\" pickup entry")]
+    KeysRequireCatalog,
+    #[error("catalog has no kind = \"key\" pickup entry for --keys")]
+    NoKeyPickups,
+    #[error(
+        "requested {requested} secret rooms but only {available} interior room(s) are available"
+    )]
+    TooManySecrets { requested: u32, available: u32 },
+    #[error(
+        "cannot place {keys} key rooms: only {available} room(s) are available before the locks"
+    )]
+    NotEnoughKeyRooms { keys: usize, available: usize },
+    #[error(
+        "cannot place {keys} locked doors: only {available} room connection(s) can take a door"
+    )]
+    NotEnoughLockedDoors { keys: usize, available: usize },
+    #[error("could not place a key pickup in room {room}")]
+    KeyPlacement { room: usize },
     #[error("internal layout error: {0}")]
     Internal(String),
 }
@@ -103,6 +121,11 @@ pub struct GenerateParams {
     pub item_density: Option<f64>,
     /// Optional decorative sprite density 0.0-1.0. `None` uses the built-in default.
     pub decor_density: Option<f64>,
+    /// Enable the key + locked-door system (milestone 8). Requires a catalog
+    /// with key pickups. Default false.
+    pub keys: bool,
+    /// Number of secret rooms to tag with sector lotag 32767. Default 0.
+    pub secrets: u32,
 }
 
 impl GenerateParams {
@@ -152,9 +175,19 @@ impl GenerateParams {
             enemy_density,
             item_density,
             decor_density,
+            keys: false,
+            secrets: 0,
         };
         params.check()?;
         Ok(params)
+    }
+
+    /// Convenience builder for the milestone 8 feature flags. Callers still
+    /// call [`GenerateParams::check`] or generation checks them.
+    pub fn with_features(mut self, keys: bool, secrets: u32) -> Self {
+        self.keys = keys;
+        self.secrets = secrets;
+        self
     }
 
     pub fn check(&self) -> Result<(), GenerateError> {

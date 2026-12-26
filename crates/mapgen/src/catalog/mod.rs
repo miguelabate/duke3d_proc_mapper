@@ -33,7 +33,7 @@ mod parse;
 mod patterns;
 
 pub use init::{
-    init_catalog, DraftCatalog, ExistingCatalog, HarvestedMap, InitCatalogError,
+    init_catalog, ArtTileSource, DraftCatalog, ExistingCatalog, HarvestedMap, InitCatalogError,
     InitCatalogRequest, InitSummary,
 };
 
@@ -390,6 +390,16 @@ impl fmt::Display for KeyColor {
     }
 }
 
+/// Conservative fallback when a decor entry omits `tile_height`.
+///
+/// The loader still warns so tall decor is flagged for review, but 512 ART
+/// pixels is the tallest `tilesiz[picnum].y` observed in the local Duke3D
+/// `TILES000..019.ART` files (tile 78, recorded in `docs/verify.md`). With the
+/// largest generated room at 320 px, an unknown-height decor entry will not
+/// fit any sector and is skipped instead of clipping through a ceiling.
+/// Generator policy, recorded in `docs/decisions.md`.
+pub const DEFAULT_DECOR_TILE_HEIGHT: u32 = 512;
+
 /// Where a decor sprite is placed inside a room. Placement itself is milestone 7.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Placement {
@@ -508,10 +518,22 @@ pub struct Decor {
     pub weight: f64,
     pub clearance: i32,
     pub blocking: bool,
+    /// ART pixel height (`tilesiz[picnum].y`) for ceiling-fit checks. `None`
+    /// means the loader warned and generation uses
+    /// [`DEFAULT_DECOR_TILE_HEIGHT`].
+    pub tile_height: Option<u32>,
     pub room_types: Vec<RoomType>,
     pub shareware: Shareware,
     pub reviewed: bool,
     pub source: Option<String>,
+}
+
+impl Decor {
+    /// Height in ART pixels, using the conservative documented default when
+    /// `tile_height` is absent.
+    pub fn effective_tile_height(&self) -> u32 {
+        self.tile_height.unwrap_or(DEFAULT_DECOR_TILE_HEIGHT)
+    }
 }
 
 /// Per-room-type budgets. Built-in defaults fill any type `rooms.toml` omits.
@@ -547,6 +569,18 @@ pub struct Catalog {
 impl Catalog {
     pub fn theme(&self, name: &str) -> Option<&Theme> {
         self.themes.iter().find(|theme| theme.name == name)
+    }
+
+    /// Theme used by generation when a catalog is supplied.
+    ///
+    /// `--theme` sets `selected_theme`; when it is omitted, the catalog's
+    /// first theme (file order) is the default. This rule is recorded in
+    /// `docs/decisions.md`.
+    pub fn effective_theme(&self) -> Option<&Theme> {
+        self.selected_theme
+            .as_deref()
+            .and_then(|name| self.theme(name))
+            .or_else(|| self.themes.first())
     }
 }
 

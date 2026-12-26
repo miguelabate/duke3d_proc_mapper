@@ -34,13 +34,13 @@ use rand::Rng;
 use rand_chacha::ChaCha8Rng;
 
 use crate::catalog::{
-    default_room_budgets, Catalog, Decor, Enemy, Pickup, PickupKind, Placement, RoomBudget,
-    RoomType,
+    default_room_budgets, Catalog, Decor, Enemy, KeyColor, Pickup, PickupKind, Placement,
+    RoomBudget, RoomType,
 };
 use crate::mapfile::{
     Sprite, CSTAT_SPRITE_BLOCK, CSTAT_SPRITE_BLOCK_HITSCAN, EXTRA_NONE, MAX_SPRITES,
 };
-use crate::params::GenerateParams;
+use crate::params::{GenerateError, GenerateParams};
 use crate::units::{BuildXy, ScaledZ, TILE_XY};
 
 /// Minimum distance between any two sprite centers, in Build x/y units.
@@ -104,7 +104,11 @@ const PICKUP_SHADE: i8 = -17;
 /// `CSTAT_SPRITE_BLOCK_HITSCAN`. The engine's `cstat = 257` is those two bits.
 pub const BLOCKING_SPRITE_CSTAT: u16 = CSTAT_SPRITE_BLOCK | CSTAT_SPRITE_BLOCK_HITSCAN;
 
-/// A rectangle in Build x/y units, inclusive bounds.
+/// A rectangle in Build x/y units, half-open: `[min_x, max_x) × [min_y, max_y)`.
+///
+/// Layout planning uses whole-tile rectangles, but a door sector must be
+/// sub-tile (64 Build units deep), so emitted corridors and doors use this
+/// Build-unit form. The maximum edges are wall lines, not interior points.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct BuildRect {
     pub min_x: BuildXy,
@@ -122,6 +126,25 @@ impl BuildRect {
             max_y: BuildXy::new((y + h) * TILE_XY),
         }
     }
+
+    pub(crate) fn width(self) -> i32 {
+        self.max_x.get() - self.min_x.get()
+    }
+
+    pub(crate) fn height(self) -> i32 {
+        self.max_y.get() - self.min_y.get()
+    }
+
+    /// Center point in Build x/y units.
+    ///
+    /// Door and tile dimensions are even, so the midpoint stays an integer
+    /// wall-safe point (for a 64-unit door it is 32 units from each face).
+    pub(crate) fn center(self) -> (BuildXy, BuildXy) {
+        (
+            BuildXy::new(self.min_x.get() + self.width() / 2),
+            BuildXy::new(self.min_y.get() + self.height() / 2),
+        )
+    }
 }
 
 /// One portal segment of a sector, in Build x/y units. Axis-aligned in v1.
@@ -137,8 +160,14 @@ pub(crate) struct Area {
     pub sector: i16,
     pub rect: BuildRect,
     pub portals: Vec<Portal>,
-    /// `Some(room index)` for a room; `None` for a corridor.
+    /// `Some(room index)` for a room; `None` for a corridor or door sector.
     pub room: Option<usize>,
+    /// This sector's floor and ceiling, in stored z units.
+    pub floor_z: ScaledZ,
+    pub ceiling_z: ScaledZ,
+    /// Door sectors are in the graph (so corridor reachability can cross them)
+    /// but receive no catalog sprites and no decor.
+    pub door: bool,
 }
 
 /// Assign a room type to every room.
@@ -149,10 +178,25 @@ pub(crate) struct Area {
 /// milestone 8 (`docs/decisions.md`). If a map has at least one interior room
 /// and the draw gave no `monster_den`, the first interior room becomes one so
 /// the enemy table always has a natural home.
+#[cfg(test)]
 pub(crate) fn assign_room_types(
     room_count: usize,
     start: usize,
     exit: usize,
+    rng: &mut ChaCha8Rng,
+) -> Vec<RoomType> {
+    assign_room_types_planned(room_count, start, exit, &[], &[], rng)
+}
+
+/// Assign room types while honoring key rooms and secret rooms planned by the
+/// layout. Forced rooms keep their type; the remaining interior rooms draw
+/// from the weighted table in index order, exactly as before milestone 8.
+pub(crate) fn assign_room_types_planned(
+    room_count: usize,
+    start: usize,
+    exit: usize,
+    key_rooms: &[usize],
+    secret_rooms: &[usize],
     rng: &mut ChaCha8Rng,
 ) -> Vec<RoomType> {
     let mut types = vec![RoomType::Empty; room_count];
@@ -165,6 +209,16 @@ pub(crate) fn assign_room_types(
     if room_count > 1 && exit < room_count && exit != start {
         types[exit] = RoomType::Exit;
     }
+    for &room in key_rooms {
+        if room < room_count && types[room] == RoomType::Empty {
+            types[room] = RoomType::KeyRoom;
+        }
+    }
+    for &room in secret_rooms {
+        if room < room_count && types[room] == RoomType::Empty {
+            types[room] = RoomType::Secret;
+        }
+    }
     let choices = [
         (RoomType::MonsterDen, 4.0),
         (RoomType::Treasure, 3.0),
@@ -172,7 +226,9 @@ pub(crate) fn assign_room_types(
         (RoomType::Empty, 3.0),
     ];
     let interior: Vec<usize> = (0..room_count)
-        .filter(|&index| index != start && (room_count == 1 || index != exit))
+        .filter(|&index| {
+            index != start && (room_count == 1 || index != exit) && types[index] == RoomType::Empty
+        })
         .collect();
     for &index in &interior {
         types[index] = choose_room_type(rng, &choices);
@@ -351,6 +407,7 @@ struct Placed {
 /// Sprites are returned in placement order; the caller keeps the exit sprite
 /// first so existing tests and goldens see the same sprite-0 exit. All draws
 /// come from `rng`, which continues the seeded layout stream.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn populate(
     catalog: &Catalog,
@@ -362,17 +419,49 @@ pub(crate) fn populate(
     edges: &[(usize, usize)],
     start_point: (BuildXy, BuildXy),
     exit_point: (BuildXy, BuildXy),
-    floor_z: ScaledZ,
     rng: &mut ChaCha8Rng,
 ) -> Vec<Sprite> {
     let room_types = assign_room_types(room_count, start_room, exit_room, rng);
+    populate_planned(
+        catalog,
+        params,
+        areas,
+        &room_types,
+        &[],
+        start_room,
+        edges,
+        start_point,
+        exit_point,
+        rng,
+    )
+    .expect("default catalog population cannot fail")
+}
+
+/// Populate a map with pre-planned room types and key rooms.
+///
+/// Keys are placed first so they are never crowded out by other sprites.
+/// `key_rooms` pairs a room index with the key color from the catalog; the
+/// matching `kind = "key"` pickup is placed there with the key palette. Door
+/// sectors (`Area::door`) receive no sprites.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn populate_planned(
+    catalog: &Catalog,
+    params: &GenerateParams,
+    areas: &[Area],
+    room_types: &[RoomType],
+    key_rooms: &[(usize, KeyColor)],
+    start_room: usize,
+    edges: &[(usize, usize)],
+    start_point: (BuildXy, BuildXy),
+    exit_point: (BuildXy, BuildXy),
+    rng: &mut ChaCha8Rng,
+) -> Result<Vec<Sprite>, GenerateError> {
+    let room_count = room_types.len();
     let distances = room_distances(room_count, edges, start_room);
     let max_distance = distances.iter().copied().max().unwrap_or(0);
     let neighbors = area_neighbors(areas);
     let allowed_groups: Option<&[String]> = catalog
-        .selected_theme
-        .as_deref()
-        .and_then(|name| catalog.theme(name))
+        .effective_theme()
         .map(|theme| theme.decor_groups.as_slice())
         .filter(|groups| !groups.is_empty());
 
@@ -386,7 +475,69 @@ pub(crate) fn populate(
     let item_density = params.item_density.unwrap_or(DEFAULT_ITEM_DENSITY);
     let decor_density = params.decor_density.unwrap_or(DEFAULT_DECOR_DENSITY);
 
+    // Keys first: progression-critical pickups get first choice of floor.
+    for &(room, color) in key_rooms {
+        let pickup_index = catalog
+            .pickups
+            .iter()
+            .position(|pickup| pickup.kind == PickupKind::Key && pickup.key_color == Some(color))
+            .ok_or(GenerateError::NoKeyPickups)?;
+        let area = areas
+            .iter()
+            .find(|area| !area.door && area.room == Some(room))
+            .ok_or_else(|| GenerateError::Internal(format!("key room {room} has no area")))?;
+        let spot = find_spot(
+            rng,
+            area,
+            Placement::Scatter,
+            PICKUP_CLEARANCE,
+            &placed,
+            start_point,
+            exit_point,
+        )
+        .or_else(|| {
+            find_spot(
+                rng,
+                area,
+                Placement::Center,
+                PICKUP_CLEARANCE,
+                &placed,
+                start_point,
+                exit_point,
+            )
+        })
+        .or_else(|| {
+            find_spot(
+                rng,
+                area,
+                Placement::Corner,
+                PICKUP_CLEARANCE,
+                &placed,
+                start_point,
+                exit_point,
+            )
+        })
+        .ok_or(GenerateError::KeyPlacement { room })?;
+        let (x, y) = (BuildXy::new(spot.0), BuildXy::new(spot.1));
+        let pickup = &catalog.pickups[pickup_index];
+        sprites.push(pickup_sprite(pickup, x, y, area.floor_z, area.sector));
+        placed.push(Placed {
+            x: i64::from(x.get()),
+            y: i64::from(y.get()),
+            radius: i64::from(PICKUP_CLEARANCE),
+        });
+        pickup_used[pickup_index] = true;
+    }
+
     for (area_index, area) in areas.iter().enumerate() {
+        if area.door {
+            continue;
+        }
+        debug_assert!(
+            area.floor_z.get() - area.ceiling_z.get() >= 192 << 8,
+            "walkable area clearance must stay >= 192 px"
+        );
+        let floor_z = area.floor_z;
         let is_corridor = area.room.is_none();
         let room_type = match area.room {
             Some(room) => room_types.get(room).copied().unwrap_or(RoomType::Empty),
@@ -446,7 +597,8 @@ pub(crate) fn populate(
             }
         }
 
-        // 2. Pickups. Keys are excluded until milestone 8.
+        // 2. Pickups. Keys are placed explicitly above when --keys is on;
+        // the random pickup table never rolls extra keys.
         let pickup_slots = scaled_budget(budget.pickup_budget, item_density);
         place_pickups(
             catalog,
@@ -455,7 +607,6 @@ pub(crate) fn populate(
             params.difficulty,
             pickup_slots,
             area,
-            floor_z,
             &mut pickup_used,
             &mut placed,
             &mut sprites,
@@ -465,13 +616,19 @@ pub(crate) fn populate(
         );
 
         // 3. Decor, filtered by the selected theme's decor_groups when the
-        // theme names any, and by the optional decor room_types list.
+        // theme names any, by the optional decor room_types list, and by the
+        // vertical ceiling fit (`rendered_height + 4 px <= clearance`).
+        // Unfit entries are skipped so art proportions stay intact; we never
+        // rescale yrepeat.
         let decor_slots = scaled_budget(budget.decor_budget, decor_density);
+        let clearance_stored = i64::from(area.floor_z.get()) - i64::from(area.ceiling_z.get());
         for _ in 0..decor_slots {
             if !has_capacity(&sprites) {
                 break;
             }
-            let Some(index) = select_decor(catalog, room_type, allowed_groups, rng) else {
+            let Some(index) =
+                select_decor(catalog, room_type, allowed_groups, clearance_stored, rng)
+            else {
                 break;
             };
             let decor = &catalog.decor[index];
@@ -495,7 +652,7 @@ pub(crate) fn populate(
         }
     }
 
-    sprites
+    Ok(sprites)
 }
 
 fn has_capacity(sprites: &[Sprite]) -> bool {
@@ -574,10 +731,24 @@ fn select_enemy(
     Some(indices[chosen])
 }
 
+/// SPEC.md section 7: a floor-anchored sprite's rendered height is
+/// `tile_height * yrepeat * 4` stored z-units (`spriteheightofsptr`,
+/// `engine.cpp` line 12590). We require 4 editor pixels of ceiling margin.
+/// `clearance_stored` is `floor_z - ceiling_z` in stored z-units.
+pub(crate) fn decor_fits(decor: &Decor, clearance_stored: i64) -> bool {
+    let rendered_height =
+        i64::from(decor.effective_tile_height()) * i64::from(EDITOR_SPRITE_REPEAT) * 4;
+    rendered_height + i64::from(DECOR_CEILING_MARGIN_PIXELS << 8) <= clearance_stored
+}
+
+/// 4 editor pixels of headroom between the sprite top and the ceiling.
+const DECOR_CEILING_MARGIN_PIXELS: i32 = 4;
+
 fn select_decor(
     catalog: &Catalog,
     room_type: RoomType,
     allowed_groups: Option<&[String]>,
+    clearance_stored: i64,
     rng: &mut ChaCha8Rng,
 ) -> Option<usize> {
     let mut indices = Vec::new();
@@ -589,6 +760,9 @@ fn select_decor(
             }
         }
         if !decor.room_types.is_empty() && !decor.room_types.contains(&room_type) {
+            continue;
+        }
+        if !decor_fits(decor, clearance_stored) {
             continue;
         }
         indices.push(index);
@@ -624,7 +798,6 @@ fn place_pickups(
     difficulty: u8,
     base_slots: u32,
     area: &Area,
-    floor_z: ScaledZ,
     pickup_used: &mut [bool],
     placed: &mut Vec<Placed>,
     sprites: &mut Vec<Sprite>,
@@ -639,7 +812,7 @@ fn place_pickups(
     let mut scarce = Vec::new();
     let mut regular = Vec::new();
     for (index, pickup) in catalog.pickups.iter().enumerate() {
-        // Keys and locked doors are milestone 8.
+        // Keys are placed deterministically in key rooms, not by this table.
         if pickup.kind == PickupKind::Key {
             continue;
         }
@@ -715,7 +888,7 @@ fn place_pickups(
                 exit_point,
             ) {
                 let (x, y) = (BuildXy::new(x), BuildXy::new(y));
-                sprites.push(pickup_sprite(pickup, x, y, floor_z, area.sector));
+                sprites.push(pickup_sprite(pickup, x, y, area.floor_z, area.sector));
                 placed.push(Placed {
                     x: i64::from(x.get()),
                     y: i64::from(y.get()),
@@ -778,7 +951,7 @@ fn pickup_sprite(
         cstat: 0,
         picnum: pickup.picnum,
         shade: PICKUP_SHADE,
-        pal: 0,
+        pal: pickup.key_color.map(KeyColor::palette).unwrap_or(0),
         clipdist: EDITOR_SPRITE_CLIPDIST,
         blend: 0,
         xrepeat: PICKUP_REPEAT,
@@ -1029,6 +1202,9 @@ mod tests {
             rect: rect(0, 0, w, h),
             portals: Vec::new(),
             room: Some(0),
+            floor_z: ScaledZ::from_pixels(128),
+            ceiling_z: ScaledZ::from_pixels(-128),
+            door: false,
         }
     }
 
@@ -1079,6 +1255,7 @@ mod tests {
             weight: 1.0,
             clearance: 256,
             blocking,
+            tile_height: Some(64),
             room_types,
             shareware: crate::catalog::Shareware::Unknown,
             reviewed: false,
@@ -1212,7 +1389,6 @@ mod tests {
             5,
             6,
             &area,
-            ScaledZ::from_pixels(32),
             &mut used,
             &mut placed,
             &mut sprites,
@@ -1229,7 +1405,7 @@ mod tests {
 
     #[test]
     fn placement_keeps_clear_of_walls_sprites_and_doorways() {
-        let floor = ScaledZ::from_pixels(32);
+        let floor = ScaledZ::from_pixels(128);
         let mut area = one_room_area(8, 8);
         // Doorway on the west wall, 2 tiles centered: y 3..5.
         area.portals.push(Portal {
@@ -1257,10 +1433,10 @@ mod tests {
             &[],
             far_start,
             far_exit,
-            floor,
             &mut rng,
         );
         assert_eq!(placed_sprites.len(), 1, "scatter placed the decor");
+        assert_eq!(placed_sprites[0].z, floor);
         let sprite = &placed_sprites[0];
         assert!(
             sprite.x.get() >= 768,
@@ -1313,7 +1489,7 @@ mod tests {
 
     #[test]
     fn placement_modes_put_decor_in_the_expected_part_of_a_room() {
-        let floor = ScaledZ::from_pixels(32);
+        let _floor = ScaledZ::from_pixels(64);
         let area = one_room_area(8, 8);
         let far = (BuildXy::new(-10_000), BuildXy::new(-10_000));
         let far2 = (BuildXy::new(-9000), BuildXy::new(-9000));
@@ -1360,7 +1536,6 @@ mod tests {
                 &[],
                 far,
                 far2,
-                floor,
                 &mut rng,
             );
             let sprite = sprites
@@ -1390,6 +1565,50 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn decor_vertical_fit_requires_four_pixels_of_headroom() {
+        let mut decor = decor("D", Placement::Scatter, false, Vec::new());
+        let room_clearance = 128i64 << 8;
+        decor.tile_height = Some(124);
+        assert!(
+            decor_fits(&decor, room_clearance),
+            "124 px + 4 px margin fits in 128 px"
+        );
+        decor.tile_height = Some(125);
+        assert!(!decor_fits(&decor, room_clearance), "125 + 4 > 128");
+        // Omitted tile_height falls back to the conservative 512 px default,
+        // which does not fit any generated room (max 320 px).
+        decor.tile_height = None;
+        assert_eq!(decor.effective_tile_height(), 512);
+        assert!(decor_fits(&decor, 516i64 << 8));
+        assert!(!decor_fits(&decor, 515i64 << 8));
+        assert!(!decor_fits(&decor, 320i64 << 8));
+    }
+
+    #[test]
+    fn decor_selection_skips_tall_entries_and_picks_a_smaller_eligible_one() {
+        let mut tall = decor("TALL", Placement::Scatter, true, Vec::new());
+        tall.tile_height = Some(200);
+        tall.weight = 1000.0;
+        let mut small = decor("SMALL", Placement::Scatter, true, Vec::new());
+        small.picnum = PicNum::new(301);
+        small.tile_height = Some(40);
+        small.weight = 1.0;
+        let catalog = catalog_with(Vec::new(), Vec::new(), vec![tall.clone(), small]);
+        let clearance = 128i64 << 8;
+        let mut rng = ChaCha8Rng::seed_from_u64(42);
+        for _ in 0..50 {
+            let picked = select_decor(&catalog, RoomType::MonsterDen, None, clearance, &mut rng)
+                .expect("the small decor fits");
+            assert_eq!(picked, 1, "the 200 px entry must always be skipped");
+        }
+        // With only the tall entry, no decor is eligible instead of rescaling.
+        let tall_only = catalog_with(Vec::new(), Vec::new(), vec![tall]);
+        assert!(
+            select_decor(&tall_only, RoomType::MonsterDen, None, clearance, &mut rng).is_none()
+        );
     }
 
     #[test]

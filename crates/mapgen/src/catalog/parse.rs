@@ -167,6 +167,8 @@ pub(crate) struct DecorRaw {
     pub(crate) clearance: toml::Spanned<i64>,
     pub(crate) blocking: toml::Spanned<bool>,
     #[serde(default)]
+    pub(crate) tile_height: Option<toml::Spanned<i64>>,
+    #[serde(default)]
     pub(crate) room_types: Option<toml::Spanned<Vec<String>>>,
     #[serde(default)]
     pub(crate) shareware: Shareware,

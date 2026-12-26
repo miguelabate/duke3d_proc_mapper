@@ -257,7 +257,7 @@ pub fn place_in_sector(
 /// Rotating the wall direction 90 degrees clockwise is `(-dy, dx)`. The angle
 /// is the engine's convention: 0 is +X, then clockwise, 512 per quarter turn
 /// (`buildinf.txt`).
-fn inward_normal(dx: i32, dy: i32) -> Option<(i32, i32, i16)> {
+pub(crate) fn inward_normal(dx: i32, dy: i32) -> Option<(i32, i32, i16)> {
     if dx == 0 && dy == 0 {
         return None;
     }
