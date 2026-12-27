@@ -4,7 +4,10 @@ The binary is `duke3d-mapgen` (`cargo run -p cli -- <command> ...`). This page
 documents every command and option, defaults, ranges, interactions, config
 files, batch mode, and catalog harvesting. The same text is available from
 `<command> --help`. Catalog fields are documented in
-[docs/catalog-schema.md](catalog-schema.md).
+[docs/catalog-schema.md](catalog-schema.md). Duke 3D file formats (GRP, ART,
+PALETTE.DAT, LOOKUP.DAT, TABLES.DAT, MAP, CON, names.h, audio, saves,
+`.def`/`.grpinfo`) are documented in
+[docs/duke3d-file-formats.md](duke3d-file-formats.md).
 
 ## Commands
 

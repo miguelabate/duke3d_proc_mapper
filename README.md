@@ -6,7 +6,9 @@ A Rust library and CLI that writes Build **version 7** `.map` files for Duke Nuk
 
 The design is in [SPEC.md](SPEC.md). Agent rules are in [AGENTS.md](AGENTS.md).
 CLI reference: [docs/cli.md](docs/cli.md). Catalog field reference:
-[docs/catalog-schema.md](docs/catalog-schema.md).
+[docs/catalog-schema.md](docs/catalog-schema.md). Duke 3D file format
+reference (GRP, ART, PALETTE.DAT, MAP, CON, names.h, and the ignored runtime
+files): [docs/duke3d-file-formats.md](docs/duke3d-file-formats.md).
 
 ## Build and test
 
