@@ -51,9 +51,10 @@ A Rust library plus CLI that writes valid `.map` files. Each map is a random, fu
 - **Lighting:** per-theme texture sets, shade and visibility variation for ambience.
 
 ## 6. CLI parameters
-The CLI has two subcommands:
+The CLI has these subcommands:
 - `generate`: creates maps (the default behavior). Parameters below.
 - `init-catalog`: an alternative mode that creates a starter catalog instead of a map (section 14.6).
+- `tile-gallery`: a post-M9 local-only HTML tile viewer for picking catalog picnums (note below).
 
 ### `generate`
 | Param | Purpose |
@@ -77,6 +78,8 @@ The CLI has two subcommands:
 | `--config <file>` | all of the above from a TOML file |
 
 CLI flags override the config file. Validate ranges and give clear errors. The parameters of `init-catalog` are listed in section 14.6.
+
+**Post-M9 extra (not a milestone 10): `tile-gallery`.** An additional local-only subcommand renders the user's own `TILES*.ART` and `PALETTE.DAT` into one self-contained HTML gallery with embedded PNG data URIs, `names.h`/`names.resolved.toml` labels, optional `--catalog` usage marks, `--range`/`--min-size` filters, and `--force`. Inputs are `--grp <DUKE3D.GRP>` (reading `TILES*.ART` and `PALETTE.DAT` from the container) or `--art <path>... --palette <PALETTE.DAT>`, never mixed. Default output is `out/tile-gallery.gallery.html`. The result contains game art from the user's own files: it is for local use only and must not be committed or redistributed (`*.gallery.html` is git-ignored). No game assets are shipped. Every engine format fact (GRP container, column-major ART pixels, 6-bit RGB palette scaling, palette index 255 transparency, `picanm`) is cited in `docs/verify.md`; choices are in `docs/decisions.md`; full options are in `docs/cli.md`.
 
 ## 7. Decoration and population
 - **Placement:** per-room-type spawn tables with weights, so enemy dens and treasure rooms differ.
@@ -170,7 +173,7 @@ catalogs/
 
 ### 14.2 Conventions shared by all files
 - **Symbolic names, not numbers.** Sprites are referenced by their `names.h` name (e.g. `LIZTROOP`). Names are resolved to picnums when the catalog is loaded, by parsing a `names.h` (path from `--names-h`, config, or a copy cached in the catalog directory as `names.resolved.toml`). An unknown name is a hard error that points at the file and entry. VERIFY the exact `names.h` line format in the pinned EDuke32 checkout (expected `#define NAME number`, but newer versions may differ).
-- **Raw picnums** are allowed where no symbolic name exists (typically textures). Always accompanied by a `note`.
+- **Raw picnums** are allowed where no symbolic name exists (typically textures). Always accompanied by a `note`. The post-M9 `tile-gallery` subcommand (section 6 note) renders the user's own tiles with names and catalog-usage marks to help pick those picnums; its output is local-only game art and is never committed.
 - **`placeholder`** (bool, default `false`): `true` marks a draft texture that still needs a real `picnum`. Tile 0 is a valid ART tile and must not be used as a TODO sentinel. A placeholder entry may omit `picnum`. An omitted or empty tile list is also treated as unfilled.
 - **`reviewed`** (bool, default `false`): `true` means a human checked the entry (appearance, tier, flags). Entries written by `init-catalog` are always `reviewed = false`.
 - **`shareware`** (`true` | `false` | `"unknown"`, default `"unknown"`): whether the asset exists in the shareware GRP. `--shareware` mode uses only `true`.
