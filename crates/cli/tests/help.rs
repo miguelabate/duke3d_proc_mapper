@@ -39,6 +39,7 @@ fn top_level_help_lists_every_command_and_doc_links() {
             "generate-room",
             "generate-two-rooms",
             "init-catalog",
+            "tile-gallery",
             "docs/cli.md",
             "docs/catalog-schema.md",
         ],
@@ -92,6 +93,38 @@ fn generate_room_and_two_rooms_help_list_out_and_examples() {
             command,
         );
     }
+}
+
+#[test]
+fn tile_gallery_help_lists_every_option_and_interactions() {
+    let text = help(&["tile-gallery", "--help"]);
+    assert_contains_all(
+        &text,
+        &[
+            "--grp",
+            "--art",
+            "--palette",
+            "--out",
+            "--names-h",
+            "--catalog",
+            "--range",
+            "--min-size",
+            "--force",
+            "Examples:",
+            "Inputs and interactions:",
+            "out/tile-gallery.gallery.html",
+            "TILES*.ART",
+            "PALETTE.DAT",
+            "column-major",
+            "names.resolved.toml",
+            "wall_tiles",
+            "door_tile",
+            "never commit or redistribute",
+            "docs/cli.md",
+            "docs/verify.md",
+        ],
+        "tile-gallery",
+    );
 }
 
 #[test]

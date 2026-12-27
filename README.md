@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/miguelabate/duke3d_proc_mapper/actions/workflows/ci.yml/badge.svg)](https://github.com/miguelabate/duke3d_proc_mapper/actions/workflows/ci.yml)
 
-A Rust library and CLI that writes Build **version 7** `.map` files for Duke Nukem 3D (Mapster32 / EDuke32). Milestone 1 is the map reader/writer and one hand-built room. Milestone 2 is two rooms joined by a corridor with reciprocal portals. Milestone 3 is a seeded BSP layout: rectangular rooms, a spanning tree of corridors, and optional extra loops. Milestone 4 adds the level exit: generated maps include a header player start and a nuke-button sprite in the farthest room. Milestone 5 loads a catalog (textures, enemies, pickups, decor) and validates it. Milestone 6 drafts a catalog from `names.h` (`init-catalog`). Milestone 7 places catalog-driven enemies, pickups, and decor when `--catalog` is used, with difficulty scaling. Milestone 8 raises the default room height to 256 editor pixels, varies room/corridor heights (192–320 px, minimum 192 px clearance), places thin closed `ST_20` doors (64 Build units / 1/16 tile deep, still 2 tiles wide) with a distinct `DOORTILE1` face, applies catalog theme textures/shade/visibility, adds keys and locked doors (`--keys`) with one wall-aligned `ACCESSSWITCH` sprite per lock, secret rooms (`--secrets`), decor ceiling-fit checks with `tile_height`/`init-catalog --art`, and key-before-lock validation. Milestone 9 adds `generate --config <file>` (TOML config, CLI flags override it), batch generation with `--count <n>` (deterministic seed derivation and seed-named files), complete per-option help/examples, and the CLI/catalog/harvest documentation. The default generate path without `--catalog` still uses the verified fixture and does not read `catalogs/`.
+A Rust library and CLI that writes Build **version 7** `.map` files for Duke Nukem 3D (Mapster32 / EDuke32). Milestone 1 is the map reader/writer and one hand-built room. Milestone 2 is two rooms joined by a corridor with reciprocal portals. Milestone 3 is a seeded BSP layout: rectangular rooms, a spanning tree of corridors, and optional extra loops. Milestone 4 adds the level exit: generated maps include a header player start and a nuke-button sprite in the farthest room. Milestone 5 loads a catalog (textures, enemies, pickups, decor) and validates it. Milestone 6 drafts a catalog from `names.h` (`init-catalog`). Milestone 7 places catalog-driven enemies, pickups, and decor when `--catalog` is used, with difficulty scaling. Milestone 8 raises the default room height to 256 editor pixels, varies room/corridor heights (192–320 px, minimum 192 px clearance), places thin closed `ST_20` doors (64 Build units / 1/16 tile deep, still 2 tiles wide) with a distinct `DOORTILE1` face, applies catalog theme textures/shade/visibility, adds keys and locked doors (`--keys`) with one wall-aligned `ACCESSSWITCH` sprite per lock, secret rooms (`--secrets`), decor ceiling-fit checks with `tile_height`/`init-catalog --art`, and key-before-lock validation. Milestone 9 adds `generate --config <file>` (TOML config, CLI flags override it), batch generation with `--count <n>` (deterministic seed derivation and seed-named files), complete per-option help/examples, and the CLI/catalog/harvest documentation. The default generate path without `--catalog` still uses the verified fixture and does not read `catalogs/`. A post-M9 extra adds `tile-gallery`, which renders your own ART tiles into a local, self-contained HTML gallery for picking texture/sprite picnums.
 
 The design is in [SPEC.md](SPEC.md). Agent rules are in [AGENTS.md](AGENTS.md).
 CLI reference: [docs/cli.md](docs/cli.md). Catalog field reference:
@@ -133,6 +133,35 @@ cargo run -p cli -- init-catalog \
 - `generate` still uses the fixture tiles unless you pass `--catalog`. A draft catalog fails that strict load until placeholders are filled. See [docs/needs-human-check.md](docs/needs-human-check.md).
 
 How to load a generated file in EDuke32 and Mapster32 is in [docs/needs-human-check.md](docs/needs-human-check.md). Field layouts and the tile numbers are in [docs/verify.md](docs/verify.md). Design decisions (including the opt-in `--catalog` conflict with SPEC's default directory, config precedence/path rules, and batch seed/naming) are in [docs/decisions.md](docs/decisions.md).
+
+## Render a local tile gallery
+
+`tile-gallery` shows each non-empty tile from **your own** game files with its
+picnum, `names.h` name, size, animation info, and optional catalog-usage
+marks, so you can pick `picnum` values for `themes.toml` or names for sprite
+catalogs. It writes one self-contained HTML file with embedded PNG data URIs
+(default `out/tile-gallery.gallery.html`), with search, named/catalog filters,
+and click-to-copy picnum:
+
+```sh
+# From your own GRP (TILES*.ART + PALETTE.DAT read from inside it):
+cargo run -p cli -- tile-gallery --grp /path/to/DUKE3D.GRP --catalog catalogs/
+
+# Or separate ART files/directory plus PALETTE.DAT, with names.h labels:
+cargo run -p cli -- tile-gallery \
+  --art /path/to/TILES000.ART --palette /path/to/PALETTE.DAT \
+  --names-h vendor-ref/eduke32/source/duke3d/src/names.h \
+  --out out/tiles.gallery.html
+```
+
+**The generated HTML contains game art from your own files and is for local
+use only.** Do not commit or redistribute it. The default output is under the
+git-ignored `/out/`, and `*.gallery.html` is also git-ignored. No GRP/ART/PALETTE
+files are included in the repository. Engine format facts (GRP layout, ART
+column-major pixels, palette scaling, transparency) are recorded in
+[docs/verify.md](docs/verify.md), options are in
+[docs/cli.md](docs/cli.md#tile-gallery), and design choices are in
+[docs/decisions.md](docs/decisions.md).
 
 ## Credits and third-party data
 

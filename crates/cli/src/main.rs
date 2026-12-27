@@ -16,6 +16,7 @@
 mod catalog_io;
 mod config_io;
 mod init_catalog;
+mod tile_gallery;
 
 use std::path::{Path, PathBuf};
 
@@ -30,12 +31,13 @@ use mapgen::config::DEFAULT_COUNT;
     name = "duke3d-mapgen",
     version,
     about = "Write Duke Nukem 3D Build version 7 maps",
-    long_about = "Write Duke Nukem 3D Build version 7 maps and draft catalogs.\n\n\
+    long_about = "Write Duke Nukem 3D Build version 7 maps, draft catalogs, and local tile galleries.\n\n\
 Commands:\n  \
 generate             write one map, or a batch of maps with --count\n  \
 generate-room        write the hand-built single-room map\n  \
 generate-two-rooms   write the hand-built two-room/corridor map\n  \
-init-catalog         write a draft catalog from names.h and optional inputs\n\n\
+init-catalog         write a draft catalog from names.h and optional inputs\n  \
+tile-gallery         render your own ART tiles into a local HTML tile gallery\n\n\
 Run `<command> --help` for every option, its default and range, interactions, \
 and examples. Full reference: docs/cli.md. Catalog schemas: docs/catalog-schema.md."
 )]
@@ -421,6 +423,145 @@ output field)."#)]
         #[arg(long)]
         dry_run: bool,
     },
+    /// Render your own ART tiles into a local, self-contained HTML gallery.
+    ///
+    /// Reads tile art from your own game files and writes one HTML file with
+    /// embedded PNG data URIs, names, sizes, animation info, and optional
+    /// catalog-usage marks. Nothing is downloaded and no network requests are
+    /// made. The input tiles are never copied into the repository.
+    ///
+    /// Inputs (choose one): `--grp <DUKE3D.GRP>` reads `TILES*.ART` and
+    /// `PALETTE.DAT` from a Build GRP container; or `--art <path>...` supplies
+    /// a directory of `*.ART` files or explicit ART files and requires
+    /// `--palette <PALETTE.DAT>`. `--grp` cannot be mixed with `--art` or
+    /// `--palette`.
+    ///
+    /// Output: one self-contained HTML file (default
+    /// `out/tile-gallery.gallery.html`). It embeds tile art decoded from your
+    /// own files, so it is for local use only: do not commit or redistribute
+    /// it (`*.gallery.html` is git-ignored).
+    ///
+    /// Format facts (verified against EDuke32): ART pixels are column-major
+    /// palette indices; index 255 is transparent; `PALETTE.DAT` starts with
+    /// 768 bytes of 6-bit RGB scaled by `v << 2`; empty 0x0 tiles are skipped;
+    /// a later ART file overrides duplicate picnums. Palette index 255 is
+    /// shown transparent.
+    #[command(after_help = r#"Examples:
+  # Render every tile from your own DUKE3D.GRP to the default output:
+  duke3d-mapgen tile-gallery --grp /path/to/DUKE3D.GRP
+
+  # Render explicit ART files with a separate palette:
+  duke3d-mapgen tile-gallery --art /path/to/TILES000.ART --palette /path/to/PALETTE.DAT --out out/tiles.gallery.html
+
+  # Label with names.h, mark catalog tiles, and filter the cards:
+  duke3d-mapgen tile-gallery --art /path/to/duke3d/ --palette /path/to/PALETTE.DAT --names-h vendor-ref/eduke32/source/duke3d/src/names.h --catalog catalogs/ --range 0-1023 --min-size 32 --force
+
+Inputs and interactions:
+  --grp <DUKE3D.GRP>       read TILES*.ART and PALETTE.DAT from the GRP;
+                           cannot be combined with --art or --palette.
+  --art <path>...          repeatable directory of *.ART files or explicit ART
+                           files; requires --palette.
+  --palette <PALETTE.DAT>  first 768 bytes are 6-bit RGB; required with --art.
+  --names-h <path>         labels tiles with names.h names, or accepts a
+                           names.resolved.toml table. Overrides a catalog's
+                           names.resolved.toml. If --catalog is given and no
+                           --names-h is passed, <catalog>/names.resolved.toml is
+                           used when present.
+  --catalog <dir>          marks tiles referenced by themes.toml (wall_tiles,
+                           floor_tiles, ceiling_tiles, door_tile), decor.toml,
+                           enemies.toml, and pickups.toml, and lists where each
+                           tile is used.
+  --range <start>-<end>    inclusive picnum range (0..=30719); default all.
+  --min-size <pixels>      skip tiles whose width or height is below this
+                           value; default 0.
+  --out <file.html>        default: out/tile-gallery.gallery.html.
+  --force                  overwrite an existing output file; without it an
+                           existing output is an error.
+
+Details:
+  - Empty 0x0 ART tiles are skipped and counted in the summary.
+  - Duplicate picnums: the later ART source wins (matching engine ART order).
+  - The page has a search box (picnum or name), "named tiles only", and (with
+    --catalog) "catalog tiles only". Click a card to copy its picnum; a
+    fallback handles file:// where the clipboard API is unavailable.
+  - Output is deterministic: same inputs give byte-identical HTML.
+  - The HTML is self-contained with no external URLs or network requests, but
+    it contains game art: keep it local, never commit or redistribute it.
+  - Exit codes: 0 success; 2 clap usage/value errors; 1 runtime/IO/format errors.
+
+See docs/cli.md (tile-gallery section) and docs/verify.md (engine facts)."#)]
+    TileGallery {
+        /// Build GRP container supplying `TILES*.ART` and `PALETTE.DAT`.
+        ///
+        /// Entries are looked up case-insensitively, matching the engine.
+        /// Cannot be combined with `--art` or `--palette`. Use your own
+        /// legally obtained game file; never commit or redistribute it.
+        #[arg(long, value_name = "DUKE3D.GRP")]
+        grp: Option<PathBuf>,
+
+        /// Directory of `*.ART` files or explicit `TILES*.ART` files.
+        ///
+        /// Repeatable. A directory contributes its `*.ART` files sorted;
+        /// explicit files apply in argument order. Requires `--palette`.
+        /// Cannot be combined with `--grp`. Later sources override duplicate
+        /// picnums. Use your own game files only; never commit ART/GRP files.
+        #[arg(long, action = clap::ArgAction::Append, value_name = "PATH")]
+        art: Vec<PathBuf>,
+
+        /// `PALETTE.DAT` supplying the 6-bit RGB palette.
+        ///
+        /// Required with `--art`; cannot be combined with `--grp` (which reads
+        /// PALETTE.DAT from the container). The first 768 bytes are 256 RGB
+        /// triples; each component is scaled by `v << 2` like EDuke32.
+        #[arg(long, value_name = "PALETTE.DAT")]
+        palette: Option<PathBuf>,
+
+        /// Output HTML file (default `out/tile-gallery.gallery.html`).
+        ///
+        /// Parent directories are created. Existing files are not overwritten
+        /// without `--force`. The output embeds game art: local use only.
+        #[arg(long, default_value = tile_gallery::DEFAULT_OUT, value_name = "FILE.html")]
+        out: PathBuf,
+
+        /// Name table for tile labels: `names.h` or `names.resolved.toml`.
+        ///
+        /// Accepts `#define NAME <decimal>` lines or a cached `[[name]]` TOML
+        /// table. Overrides `<catalog>/names.resolved.toml`. If a tile has
+        /// several names, all of them are shown and searchable.
+        #[arg(long, value_name = "PATH")]
+        names_h: Option<PathBuf>,
+
+        /// Catalog directory whose tile usage is marked on the cards.
+        ///
+        /// Reads `themes.toml` (`wall_tiles`, `floor_tiles`, `ceiling_tiles`,
+        /// `door_tile`), `decor.toml`, `enemies.toml`, and `pickups.toml`
+        /// (sprite entries resolve by `name`). Also supplies labels from
+        /// `names.resolved.toml` unless `--names-h` overrides. Draft
+        /// placeholders and missing files are tolerated.
+        #[arg(long, value_name = "DIR")]
+        catalog: Option<PathBuf>,
+
+        /// Inclusive picnum range as `<start>-<end>` (for example `0-1023`).
+        ///
+        /// Default: all tiles. Both endpoints must be in 0..=30719 and
+        /// `start <= end`; a reversed or malformed range is a usage error.
+        #[arg(long, value_parser = parse_picnum_range, value_name = "START-END")]
+        range: Option<(i32, i32)>,
+
+        /// Skip tiles whose width or height is below this many pixels.
+        ///
+        /// Default 0 (keep every non-empty tile). Both dimensions must be at
+        /// least this value. Negative or out-of-range values are usage errors.
+        #[arg(long, default_value_t = 0, value_name = "PIXELS")]
+        min_size: u16,
+
+        /// Overwrite an existing output HTML file.
+        ///
+        /// Without `--force`, an existing `--out` path is an error and nothing
+        /// is written. Directory output paths are always rejected.
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -486,6 +627,37 @@ fn parse_density(raw: &str) -> std::result::Result<f64, String> {
         return Err(format!("density must be between 0.0 and 1.0, got {raw}"));
     }
     Ok(value)
+}
+
+fn parse_picnum_range(raw: &str) -> std::result::Result<(i32, i32), String> {
+    let Some((start_raw, end_raw)) = raw.split_once('-') else {
+        return Err(format!(
+            "range must be <start>-<end> (inclusive picnums, for example 0-1023), got {raw}"
+        ));
+    };
+    let start = start_raw
+        .parse::<i32>()
+        .map_err(|_| format!("invalid range start '{start_raw}' in {raw}"))?;
+    let end = end_raw
+        .parse::<i32>()
+        .map_err(|_| format!("invalid range end '{end_raw}' in {raw}"))?;
+    let max = mapgen::mapfile::MAX_TILES - 1;
+    if start < 0 || end < 0 {
+        return Err(format!(
+            "range endpoints must be non-negative picnums 0..={max}, got {raw}"
+        ));
+    }
+    if start > end {
+        return Err(format!(
+            "range start {start} is greater than range end {end} in {raw}"
+        ));
+    }
+    if end > max {
+        return Err(format!(
+            "range end {end} exceeds the maximum picnum {max} (0..=30719)"
+        ));
+    }
+    Ok((start, end))
 }
 
 fn parse_count(raw: &str) -> std::result::Result<u32, String> {
@@ -574,6 +746,27 @@ fn main() -> Result<()> {
             merge,
             force,
             dry_run,
+        }),
+        Command::TileGallery {
+            grp,
+            art,
+            palette,
+            out,
+            names_h,
+            catalog,
+            range,
+            min_size,
+            force,
+        } => tile_gallery::run(&tile_gallery::TileGalleryArgs {
+            grp,
+            art,
+            palette,
+            out,
+            names_h,
+            catalog,
+            range,
+            min_size,
+            force,
         }),
     }
 }

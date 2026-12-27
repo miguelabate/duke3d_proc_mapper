@@ -31,6 +31,8 @@ Thumbs.db
 
 # Generator output
 /out/
+# tile-gallery output embeds game art; local use only, never commit
+*.gallery.html
 
 # Local fixtures (official maps and other git-ignored test data)
 /local-fixtures/

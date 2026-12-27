@@ -14,16 +14,20 @@ files, batch mode, and catalog harvesting. The same text is available from
 | `generate-room` | Write the hand-built single-room milestone-1 map (deterministic, no seed). |
 | `generate-two-rooms` | Write the hand-built two-room/corridor milestone-2 map (deterministic, no seed). |
 | `init-catalog` | Write a draft catalog from `names.h` and optional CON/map/ART inputs instead of a map. |
+| `tile-gallery` | Render your own `TILES*.ART`/`PALETTE.DAT` into one local, self-contained HTML tile gallery (embedded PNGs). Post-M9 extra. |
 
 ## Exit codes and errors
 
 - `0`: success.
 - `2`: clap usage error (unknown command/option, wrong CLI value, missing a
   clap-required CLI flag for `generate-room`, `generate-two-rooms`, or
-  `init-catalog`).
+  `init-catalog`, or a malformed/reversed `tile-gallery --range` or bad
+  `--min-size`).
 - `1`: runtime or validation error (`anyhow` in the CLI, `thiserror` in the
   library): bad config file, invalid catalog, missing input path, generation
-  or validation failure, or missing `rooms`/`out` after config merging.
+  or validation failure, missing `rooms`/`out` after config merging,
+  `tile-gallery` invalid input combinations, malformed GRP/ART/PALETTE/catalog
+  files, or an existing output file without `--force`.
 
 No code path panics on user input. Config, catalog, and CLI errors name the
 file/option/key they refer to. `generate` prints the seed it uses before
@@ -536,3 +540,119 @@ duke3d-mapgen init-catalog --names-h names.h --out catalogs/ --merge
 # Replace existing draft files completely.
 duke3d-mapgen init-catalog --names-h names.h --out out/draft-catalog --force
 ```
+
+## `tile-gallery`
+
+Renders tile art from **your own** game files into one local, self-contained
+HTML gallery so you can look at each texture/sprite, see its picnum, name, and
+size, and pick `picnum` values for `themes.toml` or names for sprite catalogs.
+The command reads your inputs at runtime and writes one HTML file with each
+tile embedded as a base64 PNG data URI. It downloads nothing, uses no CDN or
+external URL, and does not copy any game data into the repository.
+
+**Copyright and privacy:** the generated HTML contains decoded game art from
+your files. It is for **local use only**. Do **not** commit, publish, or
+redistribute it. The default output lives under git-ignored `/out/`, and
+`*.gallery.html` is also git-ignored (see `.gitignore`). No ART/GRP/PALETTE
+files are ever committed; the repository contains only the tool, synthetic
+tests, and docs.
+
+### Inputs (choose one mode)
+
+| Mode | Options | Behavior |
+|---|---|---|
+| GRP container | `--grp <DUKE3D.GRP>` | Reads `TILES*.ART` and `PALETTE.DAT` from inside the Build GRP container. Entries are looked up case-insensitively, matching the engine; `TILES*.ART` are applied in name order. |
+| Separate files | `--art <path>... --palette <PALETTE.DAT>` | `--art` is repeatable: each path is a directory of `*.ART` files (read non-recursively, sorted) or an explicit ART file. `--palette` is required with `--art`. |
+
+- `--grp` **cannot** be mixed with `--art` or `--palette`; mixing is a clear
+  runtime error (exit 1). `--palette` without `--art` (and without `--grp`)
+  is also an error. Passing neither `--grp` nor `--art` is an error.
+- Duplicate picnums across ART sources use engine load order: the later source
+  wins (later `TILES###.ART` in a GRP or directory, or later explicit `--art`
+  path). See `docs/decisions.md` and `docs/verify.md`.
+- Build ART v1 requires the `artversion = 1` header (with optional `BUILDRAT`
+  magic), tile ranges within `MAXUSERTILES`, `tilesizx`/`tilesizy`, `picanm`,
+  and column-major palette-index pixels. Empty `0x0` tiles are skipped and
+  counted in the summary. Palette index `255` is transparent (alpha 0).
+  `PALETTE.DAT`'s first 768 bytes are 256 6-bit RGB triples (R, G, B), scaled
+  exactly like EDuke32 (`v << 2`, i.e. `v * 4`); white is `252`, not `255`.
+  `picanm` animation number/type/speed are decoded and shown on cards.
+
+### Options
+
+| Option | Default | Valid values | Purpose and interactions |
+|---|---|---|---|
+| `--grp <DUKE3D.GRP>` | none | existing GRP file | Read `TILES*.ART` and `PALETTE.DAT` from the container. Case-insensitive lookup. Cannot be combined with `--art` or `--palette`. Use your own legally obtained file. |
+| `--art <path>` | none | repeatable directory of `*.ART` or ART file | Read ART v1 tiles. A directory contributes its `*.ART` files sorted; explicit files apply in argument order. Requires `--palette`; cannot be combined with `--grp`. Later sources override duplicate picnums. |
+| `--palette <PALETTE.DAT>` | none | existing file, at least 768 bytes | 6-bit RGB palette; first 768 bytes scaled by `v << 2`. Required with `--art`; rejected with `--grp`. |
+| `--out <file.html>` | `out/tile-gallery.gallery.html` | writable file path | Output HTML file. Parent directories are created. Existing files are an error unless `--force`; an existing directory is always an error. Contains game art: keep local. |
+| `--names-h <path>` | `<catalog>/names.resolved.toml` when `--catalog` has it | existing name table | Accepts either `names.h` (`#define NAME <decimal>`) or a `names.resolved.toml` `[[name]]` table. Labels tiles with every name that maps to the picnum (names are sorted and searchable). Overrides the catalog's `names.resolved.toml`. Unknown/unparseable files fail clearly. |
+| `--catalog <dir>` | none | existing catalog directory | Reads `themes.toml` (`wall_tiles`, `floor_tiles`, `ceiling_tiles`, `door_tile` raw `picnum` fields), `decor.toml`, `enemies.toml`, and `pickups.toml` (sprite rows resolved by `name` through the name table). Marks referenced cards with a `catalog` badge and lists the catalog file/entry for each tile. Also supplies labels from `names.resolved.toml` unless `--names-h` overrides. Draft placeholders/missing files are tolerated; malformed TOML is an error; unresolved sprite names warn and are skipped. Adds the "catalog tiles only" filter. |
+| `--range <start>-<end>` | all tiles | inclusive picnums `0..=30719`, `start <= end` | Keep only picnums in the inclusive range. Malformed/reversed/out-of-range values are clap usage errors (exit 2). |
+| `--min-size <pixels>` | `0` | unsigned integer (`u16`) | Skip tiles whose width **or** height is below this many pixels. Default 0 keeps every non-empty tile. Negative/non-numeric values are usage errors (exit 2). |
+| `--force` | off | flag | Overwrite an existing output file. Without it, an existing `--out` is an error and nothing is written. |
+
+### Output
+
+One self-contained HTML file:
+
+- A responsive grid of cards. Each card shows the embedded PNG
+  (`image-rendering: pixelated`, `loading="lazy"`), the picnum, the name(s) if
+  known (`(no name)` otherwise), `W × H px`, animation info when `picanm`
+  requests it (for example `anim: 4 frames, forward, speed 3`), and — with
+  `--catalog` — a `catalog` badge listing each `file: entry` reference.
+- Header instructions use the real schema fields from
+  [docs/catalog-schema.md](catalog-schema.md): in `themes.toml`,
+  `wall_tiles`/`floor_tiles`/`ceiling_tiles` are lists of tile tables with
+  `picnum`, and `door_tile` is a tile table with `picnum`; in `decor.toml`,
+  `enemies.toml`, and `pickups.toml`, entries refer to tiles by their
+  `names.h` `name`.
+- A search box filters by picnum or name; "Named tiles only" shows named
+  tiles; when `--catalog` was supplied, "Catalog tiles only" shows marked
+  tiles. Clicking a card (or focusing and pressing Enter/Space) copies its
+  picnum, with a textarea/`execCommand` fallback (and `prompt` last resort) for
+  `file://` where the clipboard API is unavailable.
+- No external URLs, no CDN, no network requests. All dynamic text (names and
+  catalog labels) is HTML-escaped. Same inputs produce byte-identical HTML.
+- The command prints a summary to stdout:
+
+  ```text
+  tiles written: 1411
+  tiles skipped: 520 (empty: 500, filtered: 20)
+  wrote out/tile-gallery.gallery.html
+  reminder: out/tile-gallery.gallery.html embeds decoded game art from your own files; it is for local use only and must not be committed or redistributed.
+  ```
+
+  (`tiles skipped` is `empty + filtered`; empty counts 0x0 ART slots skipped
+  across all ART files read, filtered counts non-empty tiles rejected by
+  `--range`/`--min-size`.)
+
+### Worked example
+
+```sh
+# Every tile from your own DUKE3D.GRP, with labels from the catalog's names
+# cache and catalog-usage marks:
+cargo run -p cli -- tile-gallery \
+  --grp /path/to/DUKE3D.GRP \
+  --catalog catalogs/ \
+  --names-h vendor-ref/eduke32/source/duke3d/src/names.h \
+  --out out/my-tiles.gallery.html
+
+# Separate ART files and palette, filtered to the first 1024 picnums and at
+# least 32x32 pixels:
+cargo run -p cli -- tile-gallery \
+  --art /path/to/duke3d/ \
+  --palette /path/to/PALETTE.DAT \
+  --catalog catalogs/ \
+  --range 0-1023 --min-size 32 \
+  --out out/tiles.gallery.html
+
+# Overwrite an existing gallery after regenerating it:
+cargo run -p cli -- tile-gallery --grp /path/to/DUKE3D.GRP --force
+```
+
+Open `out/tile-gallery.gallery.html` in a local browser. When you find a tile
+you want, click its card to copy the picnum into `themes.toml`, or use the
+printed `names.h` name in `decor.toml`/`enemies.toml`/`pickups.toml`. Remember
+the HTML contains your game's art: keep it in `out/` or another local folder and
+never commit or redistribute it.

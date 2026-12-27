@@ -673,3 +673,37 @@ the engine i16 tile table already cited in milestone 8), `MAXTILES` 30720
 (picnum range), and the existing difficulty/density validation ranges. All
 option descriptions and examples are in `docs/cli.md`; all catalog fields are
 in `docs/catalog-schema.md`.
+
+## Post-M9: `tile-gallery` format facts (2026-12-26)
+
+Sources consulted only in the pinned `vendor-ref/eduke32/` checkout (no web
+search). No real game files are committed; tests synthesize tiny ART/PALETTE/
+GRP bytes in temporary directories at runtime.
+
+### ART v1 payload and `picanm`
+
+| What | Source | Conclusion |
+|---|---|---|
+| ART v1 header, optional `BUILDRAT` magic, version 1, `tilestart`/`tileend` range | `source/build/src/tiles.cpp:302-345` (`artReadHeader`); `source/build/doc/buildinf.txt:25-53`; `MAXUSERTILES` `source/build/include/build.h:94-95` | Little-endian `i32` fields; optional `BUIL`+`DRAT` prefix; range must satisfy `0 <= start <= end < MAXUSERTILES` (30464). `numtiles` is ignored; tile count is `end - start + 1`. |
+| Manifest arrays and empty tiles | `source/build/src/tiles.cpp:396-429` (`artReadManifest`, skip at 415-416); `buildinf.txt:55-88` | `i16 tilesizx[n]`, `i16 tilesizy[n]`, then `u32 picanm[n]`. A tile with `width * height == 0` is skipped (no size/picanm applied and no payload bytes). |
+| Pixel payload layout | `source/build/src/tiles.cpp:431-456` (`artPreloadFile`, loop at 436-452); `buildinf.txt:90-92` | Payload follows the `picanm` array: one `width * height` byte block per non-empty tile, in tile order; empty slots contribute zero bytes. |
+| Column-major pixel order | `buildinf.txt:94-106` (4x4 offset diagram); `source/build/src/tiles.cpp:811-833` (`artConvertRGB`, index `buf[sizy * x + y]` at line 819); `source/build/src/engine.cpp:2018` ("column-major"); `tiles.cpp:880-881` (`x*ysiz + y`) | The palette index for screen pixel `(x, y)` is at `pixels[x * height + y]`. We decode to row-major RGBA with that index formula. |
+| `picanm` animation fields | `buildinf.txt:65-88` bit diagram; `source/build/src/tiles.cpp:385-394` (`tileConvertAnimFormat`); `source/build/include/build.h:939-968` (`picanm_t`, `PICANM_*`); `source/build/src/engine.cpp:2484-2507` (`animateoffs`) | On disk: `num = disk & 63` (bits 0-5), animation type = bits 6-7 (`0` none, `1` oscillate, `2` forward, `3` backward), signed `xofs` = bits 8-15, signed `yofs` = bits 16-23, speed = `(disk >> 24) & 15`. Forward/backward cycle through `num + 1` frames including this tile; `num == 0` returns offset 0. |
+| Duplicate ART picnums | `source/build/src/tiles.cpp:597-625` (`artLoadFiles` loops indexed files ascending at 609-610); `tiles.cpp:485-505` (`artGetIndexedFileName` builds `TILES###.ART`); `tiles.cpp:405-425` writes global `tilesiz`/`picanm` unconditionally per tile | Base ART files load in ascending `TILES000`, `TILES001`, ... order, so a later file overwrites an earlier file's tile with the same picnum. Our GRP/directory sources follow that name order; explicit CLI `--art` paths apply in argument order with the same later-wins rule. |
+
+### `PALETTE.DAT` scaling and transparency
+
+| What | Source | Conclusion |
+|---|---|---|
+| First 768 bytes are the 6-bit RGB palette | `buildinf.txt:110-124` (read first 768 bytes of `palette.dat` and write them to the VGA DAC); `source/build/src/palette.cpp:155-165` (reads `palette.dat` 768 bytes); `palette.cpp:692-698` (`curpalette[i].r = dapal[i*3+0]`, g = +1, b = +2) | 256 RGB triples in R, G, B file order; values are 6-bit DAC components. `palette.cpp` confirms byte 0 is red for entry `i`. |
+| 6-bit to 8-bit scaling | `source/build/src/palette.cpp:164-165`: `for (unsigned char & k : palette) k <<= 2;` | Each component is multiplied by 4 in 8-bit arithmetic (`v << 2`), not bit-replicated (`(v << 2) | (v >> 4)`). 63 becomes 252 (white is not 255); we implement the same wrapping multiply by 4. |
+| Palette index 255 is transparent | `source/build/src/tiles.cpp:821-822` (`artConvertRGB` skips `index == 255`); `tiles.cpp:880-884` (`tileCopySection` skips `dat != 255`); `source/build/src/engine.cpp:3418` (`if (ch != 255) *p = pal[ch]`); `source/build/src/polymost.cpp:2732` ("masked(255 is transparent)"); `source/build/doc/build.txt:430` ("color 255 (transparent color)"); `palette.cpp:311` (skips transparent color) | Index 255 is the masked/transparent color in every path. We decode it to RGBA `[0, 0, 0, 0]` (alpha 0) without reading a palette RGB for it. |
+
+### Build GRP container
+
+| What | Source | Conclusion |
+|---|---|---|
+| Header and directory layout | `source/tools/src/kgroup.cpp:148-158` (writes `"KenSilverman"` 12 bytes, `numfiles` `i32`, `numfiles * 16` bytes of directory, then file data); `source/build/src/vfs.cpp:528-550`; `source/build/src/kplib.cpp:2519-2546`; `source/tools/src/kextract.cpp:66-88,150` | 12-byte magic `KenSilverman`, little-endian `u32 numfiles`, `numfiles` records of 16 bytes (12-byte name + little-endian `u32` length), then file data in directory order starting at `(numfiles + 1) * 16` (`kextract.cpp:150`). `vfs.cpp:543` zeroes the byte after the 12-byte name, so a name is NUL-terminated or exactly 12 chars. |
+| Names are looked up case-insensitively | `source/build/src/vfs.cpp:21-39` (`toupperlookup`, ASCII A-Z only); `vfs.cpp:804-815` compares entry/query bytes through `toupperlookup`; `source/build/src/kplib.cpp:2409-2427` hashes/compares uppercase names; `source/build/include/kplib.h:55-62` (`filnamcmp`) | GRP entry names match case-insensitively (ASCII), e.g. `tiles000.art` matches `TILES000.ART` and `palette.DAT` matches `PALETTE.DAT`. |
+| Duplicate GRP directory entries | `source/build/src/vfs.cpp:804` searches directory indices from `gnumfiles - 1` down to `0`; `source/build/src/kplib.cpp:2526-2543` prepends each later entry to the hash chain (`kzhashead[hashind] = kzhashpos` at 2542) | A later duplicate directory entry wins the lookup. We return the last matching entry, and collapse duplicate `TILES*.ART` names to the later entry. |
+| `TILES*.ART` load order | `source/build/src/tiles.cpp:485-505` (`TILES%03d.ART` names), `tiles.cpp:597-625` (loads indexed files in ascending order); `source/tools/src/kextract.cpp:51` examples use `TILES000.ART`/`PALETTE.DAT` | We collect `TILES*.ART` entries sorted by case-insensitive name; later files override duplicate picnums (same rule as separate ART files). |
