@@ -204,7 +204,10 @@ catalog fields."#)]
         /// `names.h` used to resolve sprite names. Requires `--catalog`.
         ///
         /// If omitted, `<catalog>/names.resolved.toml` is used when present.
-        /// Config key: `names_h` (path relative to the config file).
+        /// If both are present, names.h wins same-name conflicts and the
+        /// cached table fills names absent from names.h (such as CON-defined
+        /// actor tile names from an older names.h). Config key: `names_h`
+        /// (path relative to the config file).
         #[arg(long)]
         names_h: Option<PathBuf>,
 
@@ -328,7 +331,8 @@ output field)."#)]
         ///
         /// Must be the engine names.h format (`#define NAME <decimal>`,
         /// comments, blank lines). Hex and expressions are rejected. Every
-        /// resolved name is cached in `names.resolved.toml`.
+        /// resolved name is cached in `names.resolved.toml`, plus CON-defined
+        /// actor tile names that names.h does not define.
         #[arg(long)]
         names_h: PathBuf,
 
@@ -342,10 +346,15 @@ output field)."#)]
         ///
         /// Only `useractor` blocks whose type sets the badguy bits (enemy or
         /// enemystayput) become enemies. A classic `actor` is not an enemy.
-        /// Without any `--con`, `enemies.toml` is empty. `define` directives
-        /// from all `--con` files are resolved together independent of order
-        /// (duplicates keep the first in `--con` order; cycles are errors;
-        /// expressions are rejected). `include` lines warn and are not followed.
+        /// Without any `--con`, `enemies.toml` is empty. An actor tile token
+        /// may be a names.h name, a CON `define` name, or a decimal picnum; a
+        /// CON define whose picnum has no names.h name uses the define name
+        /// and is cached in `names.resolved.toml` (a bare decimal with no name
+        /// uses its decimal spelling). Define collisions warn and never fail.
+        /// `define` directives from all `--con` files are resolved together
+        /// independent of order (duplicates keep the first in `--con` order;
+        /// cycles are errors; expressions are rejected). `include` lines warn
+        /// and are not followed.
         #[arg(long, action = clap::ArgAction::Append)]
         con: Vec<PathBuf>,
 
@@ -401,9 +410,10 @@ output field)."#)]
         ///
         /// Never rewrites a `reviewed = true` row (or any existing row): old
         /// text is kept as-is. `names.resolved.toml` is rebuilt from this run's
-        /// `names.h` plus old names it does not define. A name left in
-        /// `unclassified.toml` is not promoted by a later merge. If both
-        /// `--merge` and `--force` are passed, merge wins (with a warning).
+        /// `names.h`, CON-only actor tile names, plus old names they do not
+        /// define. A name left in `unclassified.toml` is not promoted by a
+        /// later merge. If both `--merge` and `--force` are passed, merge wins
+        /// (with a warning).
         #[arg(long)]
         merge: bool,
 

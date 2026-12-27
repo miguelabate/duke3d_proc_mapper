@@ -653,3 +653,74 @@ fn argument_validation_and_runtime_errors() {
     assert_eq!(dir_out.status.code(), Some(1));
     assert!(stderr(&dir_out).contains("is a directory"));
 }
+
+#[test]
+fn catalog_with_con_defined_name_labels_the_tile_and_explicit_names_h_does_not_fail() {
+    let dir = TempDir::new("con_name");
+    let art = dir.join("TILES000.ART");
+    let palette = dir.join("PALETTE.DAT");
+    let catalog = dir.join("catalog");
+    fs::create_dir_all(&catalog).unwrap();
+    fs::write(&art, sample_art()).unwrap();
+    fs::write(&palette, palette_file()).unwrap();
+    fs::write(
+        catalog.join("themes.toml"),
+        "[[theme]]\nname = \"fixture\"\nwall_tiles = [{ picnum = 10, note = \"wall\" }]\n",
+    )
+    .unwrap();
+    fs::write(
+        catalog.join("enemies.toml"),
+        "[[enemy]]\nname = \"ONFIRE\"\n",
+    )
+    .unwrap();
+    fs::write(
+        catalog.join("names.resolved.toml"),
+        "[[name]]\nname = \"ONFIRE\"\npicnum = 10\nsource = \"con:DEFS.CON:751\"\n",
+    )
+    .unwrap();
+
+    let out = dir.join("catalog.html");
+    let output = run(&[
+        "tile-gallery".into(),
+        "--art".into(),
+        arg(&art),
+        "--palette".into(),
+        arg(&palette),
+        "--catalog".into(),
+        arg(&catalog),
+        "--out".into(),
+        arg(&out),
+    ]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let html = fs::read_to_string(&out).unwrap();
+    assert!(html.contains("ONFIRE"), "the CON name should label tile 10");
+    assert!(html.contains("enemies.toml: enemy `ONFIRE`"));
+    assert!(html.contains("data-catalog=\"1\""));
+
+    // An older names.h that lacks the CON-defined name must still let the
+    // gallery run; the unresolved sprite row is a warning, not an error.
+    let names_h = dir.join("names.h");
+    fs::write(&names_h, "#define HEADER_NAME 10\n").unwrap();
+    let out2 = dir.join("header.html");
+    let output2 = run(&[
+        "tile-gallery".into(),
+        "--art".into(),
+        arg(&art),
+        "--palette".into(),
+        arg(&palette),
+        "--catalog".into(),
+        arg(&catalog),
+        "--names-h".into(),
+        arg(&names_h),
+        "--out".into(),
+        arg(&out2),
+    ]);
+    assert!(output2.status.success(), "stderr: {}", stderr(&output2));
+    assert!(
+        stderr(&output2).contains("ONFIRE"),
+        "unresolved catalog name should warn: {}",
+        stderr(&output2)
+    );
+    let html2 = fs::read_to_string(&out2).unwrap();
+    assert!(html2.contains("HEADER_NAME"));
+}

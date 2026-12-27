@@ -90,6 +90,15 @@ impl<'a> OptionalFile<'a> {
 pub enum NameTableSource<'a> {
     NamesH(CatalogText<'a>),
     Resolved(CatalogText<'a>),
+    /// An explicit names.h plus the catalog's cached names.resolved.toml as a
+    /// fallback. names.h wins a name conflict; resolved rows whose names are
+    /// absent from names.h (for example CON-defined actor tile names written
+    /// by `init-catalog`) still resolve. This lets `generate --catalog DIR
+    /// --names-h names.h` load a catalog drafted with an older names.h.
+    NamesHWithResolved {
+        names_h: CatalogText<'a>,
+        resolved: CatalogText<'a>,
+    },
     /// No table. A sprite name then fails resolution.
     None,
 }
@@ -720,10 +729,20 @@ pub fn load(files: &CatalogFiles<'_>, options: &LoadOptions<'_>) -> Result<Catal
     let names = match &files.names {
         NameTableSource::NamesH(text) => names::parse_names_h_inner(text, &mut sink),
         NameTableSource::Resolved(text) => names::parse_resolved_inner(text, &mut sink),
+        NameTableSource::NamesHWithResolved { names_h, resolved } => {
+            let mut table = names::parse_names_h_inner(names_h, &mut sink);
+            let fallback = names::parse_resolved_inner(resolved, &mut sink);
+            for (name, resolved) in fallback.iter() {
+                table.insert_missing(name.to_string(), resolved.clone());
+            }
+            table
+        }
         NameTableSource::None => NameTable::empty(),
     };
     let names_origin = match &files.names {
-        NameTableSource::NamesH(_) => names::NameOrigin::NamesH,
+        NameTableSource::NamesH(_) | NameTableSource::NamesHWithResolved { .. } => {
+            names::NameOrigin::NamesH
+        }
         NameTableSource::Resolved(_) => names::NameOrigin::Resolved,
         NameTableSource::None => names::NameOrigin::None,
     };

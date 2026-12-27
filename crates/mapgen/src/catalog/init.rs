@@ -7,7 +7,10 @@
 //! 1. Parse `names.h` (every `#define` is a name, with its line as provenance).
 //! 2. Parse CON. `useractor` types that set `SFLAG_BADGUY` are enemies. A
 //!    classic `actor` is not. Strength, when it is a decimal or a `define`,
-//!    picks the tier. Otherwise the tier is 2.
+//!    picks the tier. Otherwise the tier is 2. Actor tile tokens may be
+//!    names.h names, CON `define` names, or decimal picnums; a CON define
+//!    whose picnum no names.h name owns becomes the tile's name and is cached
+//!    in `names.resolved.toml` with `con:<file>:<line>` provenance.
 //! 3. Walk the pattern table for pickups and decor. First match wins.
 //! 4. Anything left goes to `unclassified.toml`. Nothing is guessed into a
 //!    category.
@@ -27,8 +30,8 @@ use std::fmt;
 use crate::mapfile::{Map, MAX_TILES};
 use crate::units::PicNum;
 
-use super::con::{self, ActorKind, ConActor};
-use super::names::{self, picnum_in_range, NameTable};
+use super::con::{self, ActorKind, ConActor, DefineSource};
+use super::names::{self, picnum_in_range, NameTable, ResolvedName};
 use super::patterns::{self, Class, Pattern};
 use super::{
     CatalogError, CatalogProblem, CatalogText, KeyColor, PickupKind, Placement, Shareware,
@@ -188,18 +191,41 @@ pub fn init_catalog(request: &InitCatalogRequest<'_>) -> Result<DraftCatalog, In
     let bundle = con::parse_con_files(request.con_files)?;
     let mut warnings = bundle.warnings;
     let by_picnum = picnum_index(&names)?;
-    let enemies_from_con = resolve_actors(
+    let actor_resolution = resolve_actors(
         &bundle.actors,
         &names,
         &bundle.defines,
+        &bundle.define_sources,
         &by_picnum,
         &mut warnings,
     )?;
 
-    let mut drafts = classify(&names, &patterns, &enemies_from_con, request.names_h.path);
+    // Actor tiles named only by a CON define (or a bare decimal) become
+    // synthetic name-table rows for this run. Merging them into the effective
+    // table lets classification draft those names and writes the picnum into
+    // names.resolved.toml so generate/tile-gallery can resolve them later.
+    let mut effective_names = names.clone();
+    for (name, extra) in &actor_resolution.extra_names {
+        effective_names.insert_missing(
+            name.clone(),
+            ResolvedName {
+                picnum: extra.picnum,
+                source: Some(extra.source.clone()),
+                line: extra.line,
+            },
+        );
+    }
+    let enemies_from_con = actor_resolution.actors;
+
+    let mut drafts = classify(
+        &effective_names,
+        &patterns,
+        &enemies_from_con,
+        request.names_h.path,
+    );
     apply_art(request.art, &mut drafts, &mut warnings)?;
     let themes = apply_harvest(request, &mut drafts)?;
-    let resolved_rows = resolved_rows(&names, None);
+    let resolved_rows = resolved_rows(&effective_names, None);
 
     let header = file_header(request);
     let fresh = FreshFiles {
@@ -225,7 +251,9 @@ pub fn init_catalog(request: &InitCatalogRequest<'_>) -> Result<DraftCatalog, In
 
     let (files, appended, kept_reviewed) = match &request.existing {
         None => (fresh, 0, 0),
-        Some(existing) => merge_existing(existing, &drafts, &themes, &names, &header, fresh)?,
+        Some(existing) => {
+            merge_existing(existing, &drafts, &themes, &effective_names, &header, fresh)?
+        }
     };
 
     let summary = InitSummary {
@@ -338,7 +366,7 @@ struct ResolvedActor {
     source: String,
 }
 
-fn picnum_index(names: &NameTable) -> Result<BTreeMap<i16, &str>, InitCatalogError> {
+fn picnum_index(names: &NameTable) -> Result<BTreeMap<i16, String>, InitCatalogError> {
     let mut index: BTreeMap<i16, Vec<&str>> = BTreeMap::new();
     for (name, resolved) in names.iter() {
         index.entry(resolved.picnum.get()).or_default().push(name);
@@ -351,91 +379,268 @@ fn picnum_index(names: &NameTable) -> Result<BTreeMap<i16, &str>, InitCatalogErr
                 owners.join(", ")
             )));
         }
-        unique.insert(picnum, owners[0]);
+        unique.insert(picnum, owners[0].to_string());
     }
     Ok(unique)
+}
+
+/// A name that exists only because a CON actor tile used a `define` (or, as a
+/// last resort, a bare decimal picnum) that has no names.h name. It is added
+/// to names.resolved.toml and to the effective name table for classification.
+struct ExtraName {
+    picnum: PicNum,
+    source: String,
+    line: u32,
+}
+
+struct ActorResolution {
+    actors: BTreeMap<String, ResolvedActor>,
+    extra_names: BTreeMap<String, ExtraName>,
+}
+
+/// The unresolved tile token classification from pass 1. Keep the token's
+/// category separate from its eventual name because CON-defined names are
+/// registered before bare decimals, so a define always wins a shared picnum.
+enum PendingTile {
+    Named { name: String },
+    Define { name: String, picnum: PicNum },
+    Number { picnum: PicNum },
+}
+
+struct PendingActor {
+    path: String,
+    line: u32,
+    kind: ActorKind,
+    strength: Option<i32>,
+    tile: PendingTile,
 }
 
 fn resolve_actors(
     actors: &[(String, ConActor)],
     names: &NameTable,
     defines: &BTreeMap<String, i32>,
-    by_picnum: &BTreeMap<i16, &str>,
+    define_sources: &BTreeMap<String, DefineSource>,
+    by_picnum: &BTreeMap<i16, String>,
     warnings: &mut Vec<String>,
-) -> Result<BTreeMap<String, ResolvedActor>, InitCatalogError> {
-    let mut resolved = BTreeMap::new();
+) -> Result<ActorResolution, InitCatalogError> {
+    let mut pending = Vec::with_capacity(actors.len());
     let mut problems = Vec::new();
+
+    // Pass 1: classify every actor tile token and validate its range. A token
+    // that is a names.h name wins even if CON also defines that identifier;
+    // a differing CON value is a warning, never a silent switch. A names.h
+    // name never fails because of a CON define.
     for (path, actor) in actors {
-        let name = match resolve_tile(&actor.tile_token, names, defines, by_picnum) {
-            Ok(name) => name,
-            Err(message) => {
+        let token = &actor.tile_token;
+        if let Some(resolved) = names.get(token) {
+            if let Some(value) = defines.get(token) {
+                if i64::from(*value) != i64::from(resolved.picnum.get()) {
+                    warnings.push(format!(
+                        "{path}:{}: actor tile `{token}` is defined by names.h as picnum {} and by CON as {value}; using names.h",
+                        actor.line,
+                        resolved.picnum.get()
+                    ));
+                }
+            }
+            pending.push(PendingActor {
+                path: path.clone(),
+                line: actor.line,
+                kind: actor.kind,
+                strength: actor.strength,
+                tile: PendingTile::Named {
+                    name: token.clone(),
+                },
+            });
+            continue;
+        }
+        if let Some(value) = defines.get(token) {
+            let number = i64::from(*value);
+            if let Some(picnum) = picnum_in_range(number) {
+                pending.push(PendingActor {
+                    path: path.clone(),
+                    line: actor.line,
+                    kind: actor.kind,
+                    strength: actor.strength,
+                    tile: PendingTile::Define {
+                        name: token.clone(),
+                        picnum,
+                    },
+                });
+            } else {
                 problems.push(CatalogProblem::new(
                     path,
                     Some(actor.line),
                     Some("name"),
-                    message,
+                    format!(
+                        "actor tile `{token}` resolves to {number}, which is outside 0..{MAX_TILES}"
+                    ),
                 ));
-                continue;
+            }
+            continue;
+        }
+        if let Some(number) = parse_i64(token) {
+            if let Some(picnum) = picnum_in_range(number) {
+                pending.push(PendingActor {
+                    path: path.clone(),
+                    line: actor.line,
+                    kind: actor.kind,
+                    strength: actor.strength,
+                    tile: PendingTile::Number { picnum },
+                });
+            } else {
+                problems.push(CatalogProblem::new(
+                    path,
+                    Some(actor.line),
+                    Some("name"),
+                    format!(
+                        "actor tile `{token}` resolves to {number}, which is outside 0..{MAX_TILES}"
+                    ),
+                ));
+            }
+            continue;
+        }
+        problems.push(CatalogProblem::new(
+            path,
+            Some(actor.line),
+            Some("name"),
+            format!("actor tile `{token}` is not a names.h name, a decimal picnum, or a define"),
+        ));
+    }
+    if !problems.is_empty() {
+        return Err(CatalogError::from_problems(problems).into());
+    }
+
+    // Pass 2: register CON define names for picnums names.h does not name.
+    // The first actor in --con/file order names the picnum; a later define
+    // naming the same picnum warns and reuses that canonical name, mirroring
+    // the existing "one name per picnum" rule without making it fatal.
+    let mut con_owners: BTreeMap<i16, String> = BTreeMap::new();
+    let mut extra_names = BTreeMap::new();
+    for entry in &pending {
+        let PendingTile::Define { name, picnum } = &entry.tile else {
+            continue;
+        };
+        let key = picnum.get();
+        if by_picnum.contains_key(&key) {
+            // Names.h already owns this picnum; the actor will use that name.
+            continue;
+        }
+        if let Some(existing) = con_owners.get(&key) {
+            if existing != name {
+                warnings.push(format!(
+                    "{}:{}: actor tile `{name}` resolves to picnum {key}, which is already named `{existing}` by another CON define; using `{existing}`",
+                    entry.path, entry.line
+                ));
+            }
+            continue;
+        }
+        con_owners.insert(key, name.clone());
+        let (source, line) = define_source(name, define_sources, &entry.path, entry.line);
+        extra_names.insert(
+            name.clone(),
+            ExtraName {
+                picnum: *picnum,
+                source,
+                line,
+            },
+        );
+    }
+
+    // Pass 3: choose the resolved name for every actor. Define names take
+    // priority over bare decimals for a shared picnum because pass 2 already
+    // registered every define. A bare decimal with no name at all uses its
+    // normalized decimal spelling as the name (for example "5152"); that
+    // string is recorded in names.resolved.toml like any other name, so the
+    // draft no longer fails and remains resolvable. It is deterministic and
+    // cannot collide with a names.h identifier, which cannot start with a
+    // digit.
+    let mut resolved_names = Vec::with_capacity(pending.len());
+    for entry in &pending {
+        let name = match &entry.tile {
+            PendingTile::Named { name, .. } => name.clone(),
+            PendingTile::Define { picnum, .. } => {
+                let key = picnum.get();
+                if let Some(owner) = by_picnum.get(&key) {
+                    owner.clone()
+                } else {
+                    con_owners
+                        .get(&key)
+                        .cloned()
+                        .expect("pass 2 registered every CON define picnum")
+                }
+            }
+            PendingTile::Number { picnum } => {
+                let key = picnum.get();
+                if let Some(owner) = by_picnum.get(&key) {
+                    owner.clone()
+                } else if let Some(owner) = con_owners.get(&key) {
+                    owner.clone()
+                } else {
+                    let name = key.to_string();
+                    con_owners.insert(key, name.clone());
+                    extra_names.insert(
+                        name.clone(),
+                        ExtraName {
+                            picnum: *picnum,
+                            source: format!("con:{}:{}", entry.path, entry.line),
+                            line: entry.line,
+                        },
+                    );
+                    name
+                }
             }
         };
+        resolved_names.push(name);
+    }
+
+    // Pass 4: build the actor map in input order. Duplicate names keep the
+    // first block, as before.
+    let mut resolved = BTreeMap::new();
+    for (entry, name) in pending.iter().zip(resolved_names) {
         if resolved.contains_key(&name) {
             warnings.push(format!(
-                "{path}:{}: `{name}` already has an actor block; the first one is kept",
-                actor.line
+                "{}:{}: `{name}` already has an actor block; the first one is kept",
+                entry.path, entry.line
             ));
             continue;
         }
-        let enemy = actor.kind.is_enemy();
-        let stayput = matches!(actor.kind, ActorKind::User { stayput: true, .. });
+        let enemy = entry.kind.is_enemy();
+        let stayput = matches!(entry.kind, ActorKind::User { stayput: true, .. });
         resolved.insert(
             name,
             ResolvedActor {
                 enemy,
-                strength: actor.strength,
+                strength: entry.strength,
                 source: format!(
-                    "con:{path}:{}{}",
-                    actor.line,
+                    "con:{}:{}{}",
+                    entry.path,
+                    entry.line,
                     if stayput { " (enemystayput)" } else { "" }
                 ),
             },
         );
     }
-    if problems.is_empty() {
-        Ok(resolved)
-    } else {
-        Err(CatalogError::from_problems(problems).into())
-    }
+
+    Ok(ActorResolution {
+        actors: resolved,
+        extra_names,
+    })
 }
 
-fn resolve_tile(
-    token: &str,
-    names: &NameTable,
-    defines: &BTreeMap<String, i32>,
-    by_picnum: &BTreeMap<i16, &str>,
-) -> Result<String, String> {
-    if names.contains(token) {
-        return Ok(token.to_string());
-    }
-    let picnum = if let Some(number) = parse_i64(token) {
-        number
-    } else if let Some(number) = defines.get(token) {
-        i64::from(*number)
-    } else {
-        return Err(format!(
-            "actor tile `{token}` is not a names.h name, a decimal picnum, or a define"
-        ));
-    };
-    let Some(picnum) = picnum_in_range(picnum) else {
-        return Err(format!(
-            "actor tile `{token}` resolves to {picnum}, which is outside 0..{MAX_TILES}"
-        ));
-    };
-    match by_picnum.get(&picnum.get()) {
-        Some(name) => Ok((*name).to_string()),
-        None => Err(format!(
-            "actor tile `{token}` resolves to picnum {}, which has no names.h name",
-            picnum.get()
-        )),
+/// Provenance for a CON-only tile name: the winning `define` line when it is
+/// known, otherwise the actor line that referenced the define.
+fn define_source(
+    name: &str,
+    define_sources: &BTreeMap<String, DefineSource>,
+    fallback_path: &str,
+    fallback_line: u32,
+) -> (String, u32) {
+    match define_sources.get(name) {
+        Some(source) => (format!("con:{}:{}", source.path, source.line), source.line),
+        None => (
+            format!("con:{fallback_path}:{fallback_line}"),
+            fallback_line,
+        ),
     }
 }
 
@@ -1870,6 +2075,230 @@ define PIGCOPSTRENGTH 100
             }),
             "{:?}",
             draft.warnings
+        );
+    }
+
+    #[test]
+    fn actor_tile_named_only_by_a_con_define_uses_the_define_name_and_records_the_picnum() {
+        let draft = draft_with_con(&[
+            CatalogText {
+                path: "DEFS.CON",
+                text: "define ONFIRE 5152\ndefine FIREENEMY 5153\n",
+            },
+            CatalogText {
+                path: "FLAMETHROWER.CON",
+                text: "actor ONFIRE 1\nenda\nuseractor enemy FIREENEMY 30\nenda\n",
+            },
+        ]);
+        assert!(
+            draft
+                .unclassified
+                .contains("name = \"ONFIRE\"\npicnum = 5152"),
+            "{}",
+            draft.unclassified
+        );
+        assert!(
+            draft.unclassified.contains("source = \"con:DEFS.CON:1\""),
+            "{}",
+            draft.unclassified
+        );
+        assert!(
+            draft.enemies.contains("name = \"FIREENEMY\"\ntier = 1"),
+            "{}",
+            draft.enemies
+        );
+        assert!(
+            draft
+                .names_resolved
+                .contains("name = \"ONFIRE\"\npicnum = 5152\nsource = \"con:DEFS.CON:1\""),
+            "{}",
+            draft.names_resolved
+        );
+        assert!(
+            draft
+                .names_resolved
+                .contains("name = \"FIREENEMY\"\npicnum = 5153\nsource = \"con:DEFS.CON:2\""),
+            "{}",
+            draft.names_resolved
+        );
+
+        // The drafted catalog resolves CON-defined names through the cached
+        // names.resolved.toml without needing --names-h.
+        let files = CatalogFiles {
+            themes: OptionalFile::present("themes.toml", &draft.themes),
+            enemies: OptionalFile::present("enemies.toml", &draft.enemies),
+            pickups: OptionalFile::present("pickups.toml", &draft.pickups),
+            decor: OptionalFile::present("decor.toml", &draft.decor),
+            rooms: OptionalFile::absent("rooms.toml"),
+            names: NameTableSource::Resolved(CatalogText {
+                path: "names.resolved.toml",
+                text: &draft.names_resolved,
+            }),
+        };
+        let loaded = load(&files, &LoadOptions::draft()).unwrap_or_else(|err| panic!("{err}"));
+        let enemy = loaded
+            .enemies
+            .iter()
+            .find(|enemy| enemy.name == "FIREENEMY")
+            .expect("CON-defined enemy survives catalog load");
+        assert_eq!(enemy.picnum.get(), 5153);
+    }
+
+    #[test]
+    fn bare_decimal_actor_tile_without_a_names_h_name_uses_the_decimal_as_its_name() {
+        let draft = draft_with_con(&[CatalogText {
+            path: "actors.con",
+            text: "actor 5152 1\nenda\nuseractor enemy 5153 30\nenda\n",
+        }]);
+        assert!(
+            draft
+                .unclassified
+                .contains("name = \"5152\"\npicnum = 5152"),
+            "{}",
+            draft.unclassified
+        );
+        assert!(
+            draft.enemies.contains("name = \"5153\"\ntier = 1"),
+            "{}",
+            draft.enemies
+        );
+        assert!(
+            draft
+                .names_resolved
+                .contains("name = \"5152\"\npicnum = 5152\nsource = \"con:actors.con:1\""),
+            "{}",
+            draft.names_resolved
+        );
+        assert!(
+            draft
+                .names_resolved
+                .contains("name = \"5153\"\npicnum = 5153\nsource = \"con:actors.con:3\""),
+            "{}",
+            draft.names_resolved
+        );
+    }
+
+    #[test]
+    fn a_bare_decimal_with_a_names_h_picnum_uses_the_names_h_name() {
+        let draft = draft_with_con(&[CatalogText {
+            path: "actors.con",
+            text: "actor 1680 1\nenda\n",
+        }]);
+        assert!(
+            draft
+                .unclassified
+                .contains("name = \"LIZTROOP\"\npicnum = 1680"),
+            "{}",
+            draft.unclassified
+        );
+        assert!(
+            !draft.names_resolved.contains("name = \"1680\""),
+            "{}",
+            draft.names_resolved
+        );
+    }
+
+    #[test]
+    fn con_define_colliding_with_a_names_h_name_warns_and_names_h_wins() {
+        let draft = draft_with_con(&[
+            CatalogText {
+                path: "DEFS.CON",
+                text: "define LIZTROOP 99\n",
+            },
+            CatalogText {
+                path: "GAME.CON",
+                text: "useractor enemy LIZTROOP 30\nenda\n",
+            },
+        ]);
+        assert!(
+            draft.warnings.iter().any(|warning| {
+                warning.contains("actor tile `LIZTROOP`")
+                    && warning.contains("names.h as picnum 1680")
+                    && warning.contains("CON as 99")
+            }),
+            "{:?}",
+            draft.warnings
+        );
+        assert!(
+            draft
+                .names_resolved
+                .contains("name = \"LIZTROOP\"\npicnum = 1680"),
+            "{}",
+            draft.names_resolved
+        );
+        assert!(
+            !draft.names_resolved.contains("picnum = 99"),
+            "{}",
+            draft.names_resolved
+        );
+    }
+
+    #[test]
+    fn two_con_defines_for_the_same_picnum_warn_and_keep_the_first_name() {
+        let draft = draft_with_con(&[
+            CatalogText {
+                path: "DEFS.CON",
+                text: "define FIRE 5152\ndefine SMOKE 5152\n",
+            },
+            CatalogText {
+                path: "actors.con",
+                text: "actor FIRE 1\nenda\nactor SMOKE 1\nenda\n",
+            },
+        ]);
+        assert!(
+            draft
+                .unclassified
+                .contains("name = \"FIRE\"\npicnum = 5152"),
+            "{}",
+            draft.unclassified
+        );
+        assert!(
+            !draft.unclassified.contains("name = \"SMOKE\""),
+            "{}",
+            draft.unclassified
+        );
+        assert!(
+            !draft.names_resolved.contains("name = \"SMOKE\""),
+            "{}",
+            draft.names_resolved
+        );
+        assert!(
+            draft.warnings.iter().any(|warning| {
+                warning.contains("actor tile `SMOKE`")
+                    && warning.contains("already named `FIRE`")
+                    && warning.contains("picnum 5152")
+            }),
+            "{:?}",
+            draft.warnings
+        );
+    }
+
+    #[test]
+    fn a_con_define_aliasing_a_names_h_picnum_does_not_add_a_duplicate_name() {
+        let draft = draft_with_con(&[
+            CatalogText {
+                path: "DEFS.CON",
+                text: "define ONFIRE 49\n",
+            },
+            CatalogText {
+                path: "actors.con",
+                text: "actor ONFIRE 1\nenda\n",
+            },
+        ]);
+        assert!(
+            draft.pickups.contains("name = \"SHOTGUNAMMO\""),
+            "{}",
+            draft.pickups
+        );
+        assert!(
+            !draft.names_resolved.contains("name = \"ONFIRE\""),
+            "{}",
+            draft.names_resolved
+        );
+        assert!(
+            !draft.unclassified.contains("name = \"ONFIRE\""),
+            "{}",
+            draft.unclassified
         );
     }
 

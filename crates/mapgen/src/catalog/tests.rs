@@ -707,6 +707,55 @@ picnum = 908
 }
 
 #[test]
+fn names_h_with_resolved_fills_missing_names_and_names_h_wins_conflicts() {
+    let texts = ok_texts();
+    let names_h_text = names_h()
+        .replace("#define PIGCOP 2000\n", "")
+        .replace("#define LIZMAN 2120\n", "");
+    let resolved_text = "\
+[[name]]
+name = \"LIZTROOP\"
+picnum = 9999
+
+[[name]]
+name = \"PIGCOP\"
+picnum = 2000
+
+[[name]]
+name = \"LIZMAN\"
+picnum = 2120
+";
+    let files = CatalogFiles {
+        themes: OptionalFile::present("themes.toml", &texts.themes),
+        enemies: OptionalFile::present("enemies.toml", &texts.enemies),
+        pickups: OptionalFile::present("pickups.toml", &texts.pickups),
+        decor: OptionalFile::present("decor.toml", &texts.decor),
+        rooms: OptionalFile::absent("rooms.toml"),
+        names: NameTableSource::NamesHWithResolved {
+            names_h: CatalogText {
+                path: "names.h",
+                text: &names_h_text,
+            },
+            resolved: CatalogText {
+                path: "names.resolved.toml",
+                text: resolved_text,
+            },
+        },
+    };
+    let catalog = load(&files, &LoadOptions::strict()).expect("combined name tables");
+    let picnum_of = |name: &str| {
+        catalog
+            .enemies
+            .iter()
+            .find(|enemy| enemy.name == name)
+            .map(|enemy| enemy.picnum.get())
+    };
+    assert_eq!(picnum_of("LIZTROOP"), Some(1680), "names.h wins a conflict");
+    assert_eq!(picnum_of("PIGCOP"), Some(2000), "resolved fills a gap");
+    assert_eq!(picnum_of("LIZMAN"), Some(2120), "resolved fills a gap");
+}
+
+#[test]
 fn pinned_names_h_parses_when_the_checkout_is_present() {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../vendor-ref/eduke32/source/duke3d/src/names.h");

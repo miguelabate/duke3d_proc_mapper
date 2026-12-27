@@ -72,6 +72,18 @@ impl NameTable {
             .iter()
             .map(|(name, resolved)| (name.as_str(), resolved))
     }
+
+    /// Add `(name, resolved)` only when `name` is not already present. Used
+    /// when CON defines add a tile name outside names.h, and when a catalog's
+    /// `names.resolved.toml` fills in names missing from an explicit names.h.
+    /// The existing entry always wins a name collision.
+    pub(crate) fn insert_missing(&mut self, name: String, resolved: ResolvedName) -> bool {
+        if self.names.contains_key(&name) {
+            return false;
+        }
+        self.names.insert(name, resolved);
+        true
+    }
 }
 
 /// Parse a `names.h` snippet. Errors name `text.path` and the line.

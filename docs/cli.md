@@ -67,7 +67,7 @@ and visibility are applied, and enemies/pickups/decor are placed.
 | `--theme <name>` | catalog's first theme in file order | existing theme name after shareware filtering | Selects the theme and its decor-group filter. Requires `--catalog`. Unknown names error listing known themes. Config key `theme`. |
 | `--shareware` | off | flag | Keeps only entries with `shareware = true` and re-checks strict completeness; gaps after filtering are errors. `"unknown"` is filtered out. Requires `--catalog`. Config key `shareware` (bool). |
 | `--strict-catalog` | off (one warning summary) | flag | Fails if any used catalog entry is `reviewed = false`. Requires `--catalog`. Config key `strict_catalog` (bool). |
-| `--names-h <path>` | `<catalog>/names.resolved.toml` when present | existing file | Parses this `names.h` to resolve sprite names; when given, `names.resolved.toml` is not read. Requires `--catalog`. Config key `names_h` (path relative to config file). |
+| `--names-h <path>` | `<catalog>/names.resolved.toml` when present | existing file | Parses this `names.h` to resolve sprite names. If `<catalog>/names.resolved.toml` is also present, it fills in names absent from `names.h` (for example CON-defined actor tile names from an older names.h); `names.h` wins a same-name conflict. Requires `--catalog`. Config key `names_h` (path relative to config file). |
 | `--config <file>` | none | existing TOML file | Supplies any `generate` options from a TOML file. CLI flags override config; config overrides defaults. Cannot itself appear inside the config. Path is relative to the current working directory. |
 | `--count <n>` | `1` | integer `>= 1` | Number of maps to generate. `1` writes the exact `--out` file; `> 1` treats `--out` as a directory and writes deterministic seed-named files (see Batch mode). `0` is rejected. Config key `count`. |
 | `--out <path>` | required (CLI or config) | file path (`count = 1`) or directory (`count > 1`) | Output location. Parent directories are created. Required unless `out` is in `--config`. Config key `out` (path relative to config file). |
@@ -92,7 +92,7 @@ and visibility are applied, and enemies/pickups/decor are placed.
 - `--secrets` without `--catalog` still tags sectors; without a catalog there
   are no catalog sprites in secret rooms.
 - `--count > 1` changes the meaning of `--out` from a file path to a directory.
-- `--names-h` takes precedence over `<catalog>/names.resolved.toml`.
+- `--names-h` is authoritative over `<catalog>/names.resolved.toml` for same-name conflicts, but the cached table still supplies names that `names.h` does not define. This lets a catalog drafted from an older `names.h` plus CON-defined actor tile names load with either name source.
 
 ### Config file (`--config`)
 
@@ -248,15 +248,15 @@ write `rooms.toml`; `generate` uses the built-in room budgets then.
 
 | Option | Default | Valid values | Purpose and interactions |
 |---|---|---|---|
-| `--names-h <path>` | required | existing `names.h` file | Parses `#define NAME <decimal>` lines (decimal only, comments/blank lines allowed). Required by clap. Every name is cached in `names.resolved.toml`. |
+| `--names-h <path>` | required | existing `names.h` file | Parses `#define NAME <decimal>` lines (decimal only, comments/blank lines allowed). Required by clap. Every name is cached in `names.resolved.toml`, along with CON-defined actor tile names that `names.h` does not define. |
 | `--out <dir>` | required | directory path | Output directory. Created if needed; an existing non-directory is an error. Required by clap. |
-| `--con <path>` | none | repeatable CON file | Scans CON `actor`/`useractor`. Only `useractor` types with badguy bits (`enemy`/`enemystayput`) become enemies; classic `actor` is not an enemy. Without `--con`, `enemies.toml` is empty. Repeat for `GAME.CON`, `DEFS.CON`, `USER.CON`, etc.; defines are resolved across all `--con` files together, independent of order (see CON defines below). `include` lines are warned about, not followed. |
+| `--con <path>` | none | repeatable CON file | Scans CON `actor`/`useractor`. Only `useractor` types with badguy bits (`enemy`/`enemystayput`) become enemies; classic `actor` is not an enemy. Without `--con`, `enemies.toml` is empty. Actor tile tokens may be `names.h` names, CON `define` names, or decimal picnums; a CON define without a `names.h` name uses the define name and is cached in `names.resolved.toml`. Repeat for `GAME.CON`, `DEFS.CON`, `USER.CON`, etc.; defines are resolved across all `--con` files together, independent of order (see CON defines below). `include` lines are warned about, not followed. |
 | `--harvest-maps <path>` | none | repeatable `.map` file or directory | Harvests user-supplied version 7 maps: one theme per map named after its file stem, texture weights by usage, sprite weights/sources for picnums seen. Directories read `*.map` in that directory only, sorted. See Harvest mode. |
 | `--shareware-maps <path>` | none | repeatable `.map` file or directory | Harvests like `--harvest-maps` and also sets `shareware = true` on every picnum that appears (sprites, walls, floors, ceilings). Assets not seen stay `"unknown"`. Same file in both lists is read once and marked shareware. |
 | `--art <path>` | none | repeatable directory of `*.ART` or explicit ART files | Reads Build ART v1 headers and copies `tilesiz[picnum].y` into `tile_height` on drafted decor rows. Directory contributes `*.ART` sorted; later sources override duplicate picnums. Unmatched decor warns and omits `tile_height`. User-supplied files only; no ART/GRP is committed. |
 | `--theme-name <name>` | `default` | non-empty string | Name of the placeholder skeleton theme written when no harvested map has that file stem. If a harvested map label equals it, that harvested theme replaces the skeleton. |
 | `--patterns <path>` | search upward from the current working directory for `data/name-patterns.toml` (up to 8 levels) | existing TOML pattern table | Overrides the pattern table. Without it, run from the repo root or a subdirectory of it; elsewhere pass this option. Patterns classify pickups/decor by name; first match in file order wins. See `docs/catalog-schema.md`. |
-| `--merge` | off | flag | Keeps existing file text/rows and appends only names (or theme names) not already present. Never rewrites a `reviewed = true` row (or any existing row). `names.resolved.toml` is rebuilt from this run's `names.h` plus old names it does not define. An old unclassified name is not promoted. |
+| `--merge` | off | flag | Keeps existing file text/rows and appends only names (or theme names) not already present. Never rewrites a `reviewed = true` row (or any existing row). `names.resolved.toml` is rebuilt from this run's `names.h`, CON-only actor tile names, plus old names they do not define. An old unclassified name is not promoted. |
 | `--force` | off | flag | Replaces the six output files fresh. Without `--force` or `--merge`, any existing output file is an error and nothing is written. If both `--merge` and `--force` are passed, merge wins and a warning is printed. |
 | `--dry-run` | off | flag | Prints each output path and body plus the summary; does not create `--out` or write files. Still validates inputs and enforces the overwrite check (use `--force`/`--merge` to preview over existing files). |
 
@@ -282,6 +282,25 @@ first. Chains through several files work too.
   define is resolved before it is compared.
 - `include` / `#include` are not followed: the tool warns naming the included
   file. Pass each needed file with `--con`.
+- **Actor tiles.** `actor`/`useractor` tile tokens may be `names.h` names,
+  CON `define` names, or decimal picnums. A CON define whose picnum has no
+  `names.h` name is not an error: the define name counts as the tile's name
+  (for example `define ONFIRE 5152` + `actor ONFIRE ...` drafts `ONFIRE` with
+  `picnum = 5152`), and the pair is cached in `names.resolved.toml` with
+  `source = "con:<file>:<line>"`. When a `names.h` name already owns that
+  picnum, the `names.h` name is used (existing alias behavior, no duplicate
+  name in the cache).
+- **Bare decimal tiles.** A decimal tile with a `names.h`/CON owner resolves
+  to that owner. With no name at all, the normalized decimal spelling is used
+  as the name (for example `actor 5152` drafts name `"5152"`, picnum 5152,
+  cached in `names.resolved.toml`), so such an actor never fails validation.
+- **Collisions and duplicates (warnings only).** An actor tile whose token is
+  a `names.h` name but also a CON define with a different value warns and
+  uses the `names.h` picnum (for example a stale CON `define`). Two CON
+  defines naming the same picnum with no `names.h` owner warn; the first
+  actor in `--con` order names the picnum and later tokens reuse that name
+  (and a repeated actor block keeps the first, as before). Determinism comes
+  from input order: `--con` flag order, then file line order.
 
 ### Outputs and what each contains
 
@@ -291,8 +310,8 @@ first. Chains through several files work too.
 | `enemies.toml` | yes | yes | Rows only from CON `useractor` enemy/enemystayput. Tier from strength buckets (unknown = 2; 1-40 = 1, 41-80 = 2, 81-150 = 3, 151-400 = 4, 401+ = 5); `min_difficulty = tier` for tier 3+, else 1; tier 5 gets `max_per_map = 1`; clearance 512; rooms `monster_den`/`trap`; weight 1 or harvested count. |
 | `pickups.toml` | yes | yes | Pattern-matched pickup rows. Per-kind defaults for scarcity/uniqueness/room types; key rows get the pattern's `key_color`; weight 1 or harvested count. |
 | `decor.toml` | yes | yes | Pattern-matched decor rows. Blocking decor clearance 512, others 256; placement from pattern/default `scatter`; `tile_height` only from `--art`; weight 1 or harvested count. |
-| `unclassified.toml` | yes | **no** (ignored) | Names matching no CON enemy or pattern, with name, picnum, source, shareware, `reviewed = false`. |
-| `names.resolved.toml` | yes | yes (when `--names-h` omitted) | Every `names.h` name -> picnum, sorted, with `names.h` line source. |
+| `unclassified.toml` | yes | **no** (ignored) | Names from `names.h` and CON-only actor tiles matching no CON enemy or pattern, with name, picnum, source, shareware, `reviewed = false`. |
+| `names.resolved.toml` | yes | yes (sole table without `--names-h`; fallback for missing names with `--names-h`) | Every `names.h` name -> picnum plus CON-only actor tile names (and decimal fallback names), sorted, with `names.h` or `con:<file>:<line>` source. |
 | `rooms.toml` | no | yes (optional) | Not generated; `generate` uses built-in budgets unless you add one. |
 
 The summary printed at the end reports enemies, pickups, decor, themes,
@@ -308,7 +327,8 @@ what they actually use into a draft catalog that lines up with real assets.
 
 - `names.h` (always required): every `#define` becomes a potential row and is
   cached in `names.resolved.toml`. It supplies the names for sprites and the
-  `source` line provenance.
+  `source` line provenance. CON-defined actor tile names absent from `names.h`
+  are added to the cache with `con:<file>:<line>` provenance.
 - `--con` (optional): `useractor` actor blocks identify enemies. Without a CON
   file, no name is classified as an enemy, so `enemies.toml` is empty (patterns
   never classify enemies). Defines are resolved across all `--con` files as
@@ -586,7 +606,7 @@ tests, and docs.
 | `--art <path>` | none | repeatable directory of `*.ART` or ART file | Read ART v1 tiles. A directory contributes its `*.ART` files sorted; explicit files apply in argument order. Requires `--palette`; cannot be combined with `--grp`. Later sources override duplicate picnums. |
 | `--palette <PALETTE.DAT>` | none | existing file, at least 768 bytes | 6-bit RGB palette; first 768 bytes scaled by `v << 2`. Required with `--art`; rejected with `--grp`. |
 | `--out <file.html>` | `out/tile-gallery.gallery.html` | writable file path | Output HTML file. Parent directories are created. Existing files are an error unless `--force`; an existing directory is always an error. Contains game art: keep local. |
-| `--names-h <path>` | `<catalog>/names.resolved.toml` when `--catalog` has it | existing name table | Accepts either `names.h` (`#define NAME <decimal>`) or a `names.resolved.toml` `[[name]]` table. Labels tiles with every name that maps to the picnum (names are sorted and searchable). Overrides the catalog's `names.resolved.toml`. Unknown/unparseable files fail clearly. |
+| `--names-h <path>` | `<catalog>/names.resolved.toml` when `--catalog` has it | existing name table | Accepts either `names.h` (`#define NAME <decimal>`) or a `names.resolved.toml` `[[name]]` table. Labels tiles with every name that maps to the picnum (names are sorted and searchable). Overrides the catalog's `names.resolved.toml`; unresolved catalog sprite names warn and are skipped rather than failing the run. Without `--names-h`, the catalog cache labels CON-defined names too. Unknown/unparseable name files fail clearly. |
 | `--catalog <dir>` | none | existing catalog directory | Reads `themes.toml` (`wall_tiles`, `floor_tiles`, `ceiling_tiles`, `door_tile` raw `picnum` fields), `decor.toml`, `enemies.toml`, and `pickups.toml` (sprite rows resolved by `name` through the name table). Marks referenced cards with a `catalog` badge and lists the catalog file/entry for each tile. Also supplies labels from `names.resolved.toml` unless `--names-h` overrides. Draft placeholders/missing files are tolerated; malformed TOML is an error; unresolved sprite names warn and are skipped. Adds the "catalog tiles only" filter. |
 | `--range <start>-<end>` | all tiles | inclusive picnums `0..=30719`, `start <= end` | Keep only picnums in the inclusive range. Malformed/reversed/out-of-range values are clap usage errors (exit 2). |
 | `--min-size <pixels>` | `0` | unsigned integer (`u16`) | Skip tiles whose width **or** height is below this many pixels. Default 0 keeps every non-empty tile. Negative/non-numeric values are usage errors (exit 2). |
