@@ -359,3 +359,72 @@ The CLI options that previously used clap defaults (`loops`, `room_size`, `diffi
 **Decision.** `docs/cli.md` documents every command and option (purpose, default, range, interactions, exit codes, config, batch, harvest with a worked example using generator-produced maps only) and `docs/catalog-schema.md` documents every field of every catalog file and the pattern table (type, required/optional, default, units, range, generation effect, annotated example). The same option descriptions and examples are in clap long help (`--help`), and the serde structs/fields in `crates/mapgen/src/catalog/` carry doc comments matching the schema. `README.md` links both new documents. Tests in `crates/cli/tests/help.rs` assert every command's `--help` lists every option and example.
 
 **Reason.** The owner asked for complete, accurate option/harvest/catalog documentation and help text matching the code. Keeping doc comments next to the serde fields and in prose makes drift visible during review. No new engine constants were introduced; the only new behavior is CLI/config/batch handling, verified by `crates/cli/tests/config.rs`, `batch.rs`, and `help.rs`.
+
+## 2026-12-26 — Post-M9 `tile-gallery` design choices
+
+**Decision.** Add the `tile-gallery` subcommand which renders the user's own
+game tiles into one local, self-contained HTML file. The pure parsing/rendering
+lives in `crates/mapgen` (`art.rs` full ART pixel parser, `grp.rs` GRP parser,
+`gallery.rs` palette/PNG/base64/filter/catalog-usage/HTML); file I/O stays in
+`crates/cli/src/tile_gallery.rs`.
+
+**Engine-faithful decoding.** `PALETTE.DAT`'s first 768 bytes are treated as
+256 RGB triples of 6-bit components in file order and scaled with `v * 4`
+(wrapping 8-bit `v << 2`), exactly matching EDuke32's `palette.cpp:161-165,
+695-697`; we do not use bit replication like `(v << 2) | (v >> 4)`, so 63 maps
+to 252. ART pixel indices are read column-major (`pixels[x * height + y]`) and
+written row-major RGBA. Palette index 255 maps to `[0, 0, 0, 0]` (transparent),
+following `tiles.cpp:821-822`, `engine.cpp:3418`, and `build.txt:430`. `picanm`
+bits are decoded with `tileConvertAnimFormat`'s layout (`tiles.cpp:385-394`):
+frame count `num + 1`, animation type bits 6-7, speed bits 24-27. Empty `0x0`
+tiles are skipped and counted. All citations are in `docs/verify.md`.
+
+**Duplicate picnums.** Later ART sources override earlier ones, matching engine
+ART file load order (`tiles.cpp:609-610` loads `TILES000`, `TILES001`, ... while
+`artReadManifest` writes the global arrays): GRP `TILES*.ART` entries in sorted
+name order, directory `*.ART` files sorted, explicit `--art` arguments in
+command-line order. This matches the existing `init-catalog --art` later-source
+rule.
+
+**GRP container.** Parsed in the library from bytes with validation of the
+12-byte `KenSilverman` magic, little-endian file count, 16-byte directory
+records, and each entry's byte range. Lookups are ASCII case-insensitive and a
+later duplicate directory entry wins (`vfs.cpp:804`, `kplib.cpp:2542`), as
+verified in `docs/verify.md`.
+
+**PNG encoder.** No new crate dependency: `gallery.rs` has a small pure-Rust
+PNG writer using one DEFLATE block with fixed Huffman codes and a compact
+greedy LZ77 match finder, plus standard CRC32, Adler-32, and base64. Pixel art
+is highly repetitive, so even this small compressor keeps a multi-thousand-tile
+gallery far smaller than uncompressed output. It is deterministic (same inputs
+produce byte-identical HTML/PNG bytes), valid in browsers, and keeps the
+dependency/license footprint unchanged. Every PNG is embedded as a
+`data:image/png;base64,...` URI; the HTML includes inline CSS/JS and makes no
+network requests or external URLs.
+
+**Catalog marking and names.** `--names-h` accepts either `names.h` or a
+`names.resolved.toml` table (detected by `.toml` extension/content) and
+overrides `<catalog>/names.resolved.toml`. With `--catalog`, the CLI reads
+`themes.toml`, `decor.toml`, `enemies.toml`, and `pickups.toml` leniently: theme
+tiles use raw `picnum` under `wall_tiles`/`floor_tiles`/`ceiling_tiles`/`door_tile`;
+sprite rows resolve `name` through the name table. Placeholders and missing
+files are tolerated, malformed TOML errors, and unresolved sprite names produce
+stderr warnings instead of guessed picnums. Each card lists `file: entry`
+labels deterministically. If a tile has multiple names, all sorted names are
+shown and searchable.
+
+**Default output and overwrite.** Default `--out` is
+`out/tile-gallery.gallery.html`; `*.gallery.html` is added to `.gitignore` in
+addition to `/out/`. Existing outputs require `--force` (consistent with
+`init-catalog`). A directory at `--out` is always rejected.
+
+**Local-only art.** The generated HTML embeds decoded game art from the user's
+own files. The CLI summary and HTML header state it is for local use only and
+must not be committed or redistributed. Tests synthesize tiny ART/GRP/PALETTE
+fixtures in temporary directories at runtime; no real game data is added to the
+repository.
+
+**Reason.** Users need to see tile art to choose catalog picnums, but game art
+is copyrighted and cannot be committed or redistributed. Rendering the user's
+own files into a deterministic, self-contained local HTML gallery satisfies that
+without shipping assets, adding dependencies, or changing generation behavior.

@@ -57,6 +57,13 @@ use raw `picnum` numbers plus a `note`.
 Valid picnums are `0..=30719` (`0..MAXTILES`, where `MAXTILES = 30720`). Tile
 `0` is a real ART tile, not an empty sentinel.
 
+To pick `picnum` values and check tile appearance or names, run
+`tile-gallery` on your own ART/GRP files (see
+[docs/cli.md](cli.md#tile-gallery)). It marks tiles used by the catalog and
+labels them from `names.h`/`names.resolved.toml`. Its HTML embeds game art from
+your own files, so it is for local use only and must never be committed or
+redistributed.
+
 ### Common entry metadata
 
 These fields appear on theme, enemy, pickup, and decor rows:
