@@ -332,6 +332,8 @@ Sources consulted 2026-11-29, still under `vendor-ref/eduke32/`. Nothing here wa
 
 The parser accepts that shape, plus a trailing `//` on a define line (ordinary for the shape, not present on the pinned defines). It rejects hex, extra tokens, and other `#` lines. Recorded in `docs/decisions.md`.
 
+An older retail/World Tour `names.h` can be smaller than the pinned checkout: the local user files checked on 2026-12-27 (kept under `/tmp`, never copied into the repo) had 748 `#define` lines versus 772 here, while their CON files defined extra actor tile numbers (for example `ONFIRE` 5152 in `DEFS.CON`) that names.h did not name. This is why `init-catalog` treats CON `define` names as actor tile names when no names.h name owns the picnum; the engine's actor header tile slot is a label resolved through the CON define table (the same `CON_ACTOR`/`CON_USERACTOR` path cited above). Design recorded in `docs/decisions.md`; tests use synthetic snippets, not those local files.
+
 ### Tile range
 
 `MAXTILES` is 30720 (`source/build/include/build.h` line 94). Confirmed again; not a new constant. A catalog picnum must be in `0..30720`. Tile 0 is in range. The loader does not treat it as a TODO sentinel.
@@ -395,6 +397,7 @@ Confirmed again, same file as milestone 5: `#define NAME <decimal>`, blank lines
 | Classic `actor` | The same case sets the badguy flags only when `tw == CON_USERACTOR`. | `actor` is not an enemy signal. |
 | `eventloadactor` | Same case, then `continue` before the flag assignment (around line 3254). | Parsed only far enough to skip the header. Not an enemy. |
 | `define` | `CON_DEFINE` around line 2876. A conflicting redefinition warns and keeps the old value. | Decimal or another define. Expressions are rejected. First value wins. Across all `--con` files the definitions are one pool: the first occurrence in `--con` order wins, resolution is repeated globally so chains and references may cross files in any order, and cycles are errors naming file and line (`docs/decisions.md`). |
+| Actor tile token | The header reads the tile as a define value (`C_GetNextValue(LABEL_DEFINE)` in the same `CON_ACTOR`/`CON_USERACTOR` case). | `init-catalog` accepts a names.h name, a CON define name, or a decimal picnum. A CON define name whose picnum has no names.h name becomes the catalog tile name and is cached in `names.resolved.toml` with `con:<file>:<line>` provenance (`docs/decisions.md`). This is tool policy for catalogs, not an invented engine picnum. |
 | Strings and comments | Quote skip around line 6052: a `"` ends at the next `"`, no backslash escape. | `//` and `/* */` are skipped. A quoted word is not an actor. |
 | Includes | `include`, `#include`, `includedefault`, `includeoptional` are keywords. | Not followed. The warning names the path so the user can pass `--con`. All passed files share one define pool. |
 

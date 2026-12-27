@@ -245,7 +245,7 @@ cargo run -p cli -- init-catalog \
   --dry-run
 ```
 
-`GAME.CON` is not in the source checkout. Pass the CON files from your game data if you have them; pass every file you need (`GAME.CON`, `DEFS.CON`, `USER.CON`, `FLAMETHROWER.CON`, etc.) with repeated `--con`. Defines are resolved across all passed CON files together and independent of order, so `USER.CON` can use `NO`/`YES` from `DEFS.CON` and `GAME.CON` can use strength defines from `USER.CON`; `include` lines are warned about, not followed. Without `--con`, `enemies.toml` stays empty: a name is an enemy only when CON marks `useractor` enemy or enemystayput. The pattern table is `data/name-patterns.toml`; without `--patterns`, `init-catalog` finds it by searching upward from the current working directory, so run from the repo root or pass `--patterns <path>`.
+`GAME.CON` is not in the source checkout. Pass the CON files from your game data if you have them; pass every file you need (`GAME.CON`, `DEFS.CON`, `USER.CON`, `FLAMETHROWER.CON`, etc.) with repeated `--con`. Defines are resolved across all passed CON files together and independent of order, so `USER.CON` can use `NO`/`YES` from `DEFS.CON` and `GAME.CON` can use strength defines from `USER.CON`; `include` lines are warned about, not followed. Actor tile tokens may be `names.h` names, CON `define` names, or decimal picnums; a CON define whose picnum is absent from your `names.h` uses the define name (for example `ONFIRE`) and is cached in `names.resolved.toml` with `con:<file>:<line>` provenance. A CON define that disagrees with a `names.h` name, or two CON defines naming the same picnum, only warns (see `docs/cli.md#con-defines`). Without `--con`, `enemies.toml` stays empty: a name is an enemy only when CON marks `useractor` enemy or enemystayput. The pattern table is `data/name-patterns.toml`; without `--patterns`, `init-catalog` finds it by searching upward from the current working directory, so run from the repo root or pass `--patterns <path>`.
 
 ```sh
 cargo run -p cli -- init-catalog \
@@ -258,6 +258,7 @@ Then open Mapster32's tile selector (same `-j` GRP folder as the other checks) a
 Checklist:
 
 - [ ] Enemies, pickups, and decor look like what the file claims. A mismatch stays `reviewed = false`. Do not guess a replacement picnum in code; fix the row or move it to `unclassified.toml`.
+- [ ] CON-only actor tile names (names absent from your `names.h`, such as `ONFIRE` from `DEFS.CON`) point at the intended tile art in Mapster32's selector; their `source` is `con:<file>:<line>` and their picnum is in `names.resolved.toml`. Check any collision warning (CON define differing from names.h, or two CON defines sharing a picnum).
 - [ ] Tiers, weights, clearance, room types, placement, and `blocking` are drafts. The health buckets and the 512-unit clearance are generator policy, not actor data from `GAME.CON`. Correct them.
 - [ ] `shareware` is `"unknown"` unless a map passed as `--shareware-maps` contained that picnum. Set `true` or `false` from a shareware GRP. Absence in the files you harvested is not proof.
 - [ ] Placeholder textures have no picnum. Fill wall, floor, ceiling, and door tiles, or harvest your own maps (`--harvest-maps`) and still fill the door: harvest does not guess a door lotag. `picnum = 0` is a real tile, not a blank to fill.

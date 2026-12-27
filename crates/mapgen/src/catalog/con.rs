@@ -93,12 +93,22 @@ pub(crate) struct ConParse {
     pub warnings: Vec<String>,
 }
 
+/// Where a winning `define` was written. `init-catalog` uses this as the
+/// provenance source for a tile name that exists only in CON, not names.h.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct DefineSource {
+    pub path: String,
+    pub line: u32,
+}
+
 /// All `--con` inputs parsed as one pool. Actors keep the path of the file
 /// they came from for `source` and diagnostics. Errors name a file and line.
 #[derive(Clone, Debug)]
 pub(crate) struct ConFilesParse {
     pub actors: Vec<(String, ConActor)>,
     pub defines: BTreeMap<String, i32>,
+    /// Location of the winning define for each resolved name. Sorted by name.
+    pub define_sources: BTreeMap<String, DefineSource>,
     pub warnings: Vec<String>,
 }
 
@@ -150,11 +160,23 @@ pub(crate) fn parse_con_files(files: &[CatalogText<'_>]) -> Result<ConFilesParse
     }
 
     // Phase 2: resolve the combined define pool, then compare duplicates and
-    // report any cycle or unknown value.
+    // report any cycle or unknown value. The first raw occurrence is the
+    // winning definition (duplicates never replace it), so its path/line is
+    // the provenance for the resolved name.
+    let mut define_sources = BTreeMap::new();
+    for entry in &raw_defines {
+        define_sources
+            .entry(entry.name.to_string())
+            .or_insert_with(|| DefineSource {
+                path: entry.path.to_string(),
+                line: entry.line,
+            });
+    }
     let defines = resolve_defines(&raw_defines, &mut problems, &mut warnings);
     if !problems.is_empty() {
         return Err(CatalogError::from_problems(problems));
     }
+    define_sources.retain(|name, _| defines.contains_key(name));
 
     // Phase 3: read actors with the full resolved table, so cross-file
     // defines work for actor tiles, useractor types, and strengths.
@@ -171,6 +193,7 @@ pub(crate) fn parse_con_files(files: &[CatalogText<'_>]) -> Result<ConFilesParse
     Ok(ConFilesParse {
         actors,
         defines,
+        define_sources,
         warnings,
     })
 }

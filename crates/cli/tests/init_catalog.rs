@@ -423,3 +423,129 @@ fn a_missing_names_h_is_an_error_and_does_not_touch_the_shipped_catalog() {
     assert!(stderr.contains("missing-names.h"), "{stderr}");
     assert_eq!(std::fs::read(&shipped).unwrap(), before);
 }
+
+#[test]
+fn con_defined_actor_tile_names_draft_merge_and_dry_run_without_failing() {
+    let dir = tmp("init_con_defined_tile");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("names.h"),
+        "#define LIZTROOP 1680\n#define SHOTGUNAMMO 49\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("DEFS.CON"),
+        "define ONFIRE 5152\ndefine ONFIRESMOKE 5143\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("FLAMETHROWER.CON"),
+        "actor ONFIRE 1\nenda\nactor ONFIRESMOKE 1\nenda\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("patterns.toml"), "").unwrap();
+    let out = dir.join("catalog");
+    let defs = dir.join("DEFS.CON").display().to_string();
+    let flame = dir.join("FLAMETHROWER.CON").display().to_string();
+    let make_args = |out: &std::path::Path, extra: &[&str]| {
+        let mut args = vec![
+            "init-catalog".to_string(),
+            "--names-h".to_string(),
+            dir.join("names.h").display().to_string(),
+            "--con".to_string(),
+            defs.clone(),
+            "--con".to_string(),
+            flame.clone(),
+            "--patterns".to_string(),
+            dir.join("patterns.toml").display().to_string(),
+            "--out".to_string(),
+            out.display().to_string(),
+        ];
+        args.extend(extra.iter().map(|arg| arg.to_string()));
+        args
+    };
+
+    // --dry-run must also accept CON-only tile names and write nothing.
+    let dry_out = dir.join("dry");
+    let dry = run(&make_args(&dry_out, &["--dry-run"]));
+    assert!(
+        dry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    let stdout = String::from_utf8(dry.stdout).unwrap();
+    assert!(
+        stdout.contains("name = \"ONFIRE\"\npicnum = 5152"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("name = \"ONFIRESMOKE\"\npicnum = 5143"),
+        "{stdout}"
+    );
+    assert!(
+        !dry_out.exists(),
+        "dry-run must not create the output directory"
+    );
+
+    let written = run(&make_args(&out, &[]));
+    assert!(
+        written.status.success(),
+        "{}",
+        String::from_utf8_lossy(&written.stderr)
+    );
+    let unclassified = std::fs::read_to_string(out.join("unclassified.toml")).unwrap();
+    assert!(
+        unclassified.contains("name = \"ONFIRE\"\npicnum = 5152"),
+        "{unclassified}"
+    );
+    assert!(
+        unclassified.contains("name = \"ONFIRESMOKE\"\npicnum = 5143"),
+        "{unclassified}"
+    );
+    let resolved = std::fs::read_to_string(out.join("names.resolved.toml")).unwrap();
+    assert!(
+        resolved.contains("name = \"ONFIRE\"\npicnum = 5152"),
+        "{resolved}"
+    );
+    assert!(resolved.contains("DEFS.CON:1"), "{resolved}");
+    assert!(
+        resolved.contains("name = \"ONFIRESMOKE\"\npicnum = 5143"),
+        "{resolved}"
+    );
+
+    // --merge keeps an existing reviewed row verbatim and still rebuilds
+    // names.resolved.toml with the CON-defined names.
+    let reviewed = "\
+[[enemy]]
+name = \"LIZTROOP\"
+tier = 9
+min_difficulty = 1
+weight = 3
+clearance = 10
+room_types = [\"monster_den\"]
+shareware = \"unknown\"
+reviewed = true
+source = \"hand\"
+";
+    // LIZTROOP was drafted into unclassified.toml; clear it so the hand-made
+    // reviewed enemy row below is the only definition of that name.
+    std::fs::write(out.join("unclassified.toml"), "").unwrap();
+    std::fs::write(out.join("enemies.toml"), reviewed).unwrap();
+    let merged = run(&make_args(&out, &["--merge"]));
+    assert!(
+        merged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&merged.stderr)
+    );
+    let enemies = std::fs::read_to_string(out.join("enemies.toml")).unwrap();
+    assert!(enemies.starts_with(reviewed), "{enemies}");
+    let resolved = std::fs::read_to_string(out.join("names.resolved.toml")).unwrap();
+    assert!(
+        resolved.contains("name = \"ONFIRE\"\npicnum = 5152"),
+        "{resolved}"
+    );
+    assert!(
+        resolved.contains("name = \"ONFIRESMOKE\"\npicnum = 5143"),
+        "{resolved}"
+    );
+}

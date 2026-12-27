@@ -20,12 +20,15 @@ catalogs/
   pickups.toml          pickup sprites (required for strict generation)
   decor.toml            decorative sprites (optional file)
   rooms.toml            per-room-type budgets (optional file)
-  names.resolved.toml   cached name -> picnum table (alternative to --names-h)
+  names.resolved.toml   cached name -> picnum table (alternative or fallback to --names-h)
   unclassified.toml     written by init-catalog; ignored by generate
 ```
 
 `generate` reads `themes.toml`, `enemies.toml`, `pickups.toml`, `decor.toml`,
-`rooms.toml` (if present), and either `--names-h` or `names.resolved.toml`.
+`rooms.toml` (if present), and the name table: `--names-h`, `names.resolved.toml`
+when `--names-h` is omitted, or both when `--names-h` is passed and the cache
+exists (`names.h` wins same-name conflicts; the cache fills names absent from
+`names.h`).
 `init-catalog` writes six files (`themes.toml`, `enemies.toml`, `pickups.toml`,
 `decor.toml`, `unclassified.toml`, `names.resolved.toml`); it does not write
 `rooms.toml`.
@@ -48,11 +51,15 @@ below).
 
 ### Name resolution
 
-Sprite rows use `name` strings from `names.h` (for example `LIZTROOP`), never a
-raw picnum. They are resolved by `--names-h`, or by
-`<catalog>/names.resolved.toml` when `--names-h` is omitted. If neither is
-present, every sprite name fails with a message pointing at the row. Textures
-use raw `picnum` numbers plus a `note`.
+Sprite rows use symbolic `name` strings (for example `LIZTROOP`), never a raw
+picnum. Most come from `names.h`; `init-catalog` also records a CON `define`
+name used as an `actor`/`useractor` tile when no `names.h` name owns that
+picnum (and a normalized decimal spelling when a bare decimal has no name at
+all). They are resolved by `--names-h`, by `<catalog>/names.resolved.toml` when
+`--names-h` is omitted, or by both when `--names-h` is given and the cache
+exists: `names.h` wins a same-name conflict and the cache fills names missing
+from `names.h`. If neither is present, every sprite name fails with a message
+pointing at the row. Textures use raw `picnum` numbers plus a `note`.
 
 Valid picnums are `0..=30719` (`0..MAXTILES`, where `MAXTILES = 30720`). Tile
 `0` is a real ART tile, not an empty sentinel.
@@ -209,7 +216,7 @@ missing file fails strict completeness.
 
 | Field | Type | Required | Default | Units / range | Effect in generation |
 |---|---|---|---|---|---|
-| `name` | string | yes | — | `names.h` name | Resolved to picnum. Unknown names are errors. |
+| `name` | string | yes | — | symbolic name (`names.h` or CON-only actor tile) | Resolved to picnum through the name table. Unknown names are errors. |
 | `tier` | integer | yes | — | `1..=5` | 1 weak ... 5 boss. Feeds the difficulty curve: target tier grows with room distance and difficulty; selection weight is `weight / (1 + (tier - target)^2)`. |
 | `min_difficulty` | integer | yes | — | `1..=5` | Lowest `--difficulty` where the enemy is eligible. Written to sprite `lotag = min(min_difficulty, 4)` for Duke's skill filter. |
 | `weight` | number | yes | — | finite, `> 0` | Base relative likelihood in the eligible weighted draw. |
@@ -248,7 +255,7 @@ surviving entry for every pickup kind: `ammo`, `weapon`, `health`, `armor`,
 
 | Field | Type | Required | Default | Units / range | Effect in generation |
 |---|---|---|---|---|---|
-| `name` | string | yes | — | `names.h` name | Resolved to picnum; unknown names are errors. |
+| `name` | string | yes | — | symbolic name (`names.h` or CON-only actor tile) | Resolved to picnum through the name table; unknown names are errors. |
 | `kind` | string | yes | — | `ammo` \| `weapon` \| `health` \| `armor` \| `key` \| `powerup` | Category. Strict rules require every kind. `key` rows are placed by `--keys`, never rolled by the random pickup table. |
 | `weight` | number | yes | — | finite, `> 0` | Relative selection weight, multiplied 3x if the room budget lists this kind in `preferred_kinds`. |
 | `scarcity_with_difficulty` | bool | no | `false` | bool | When true, higher `--difficulty` lowers the expected number of this pickup (factor `1.0 - 0.15*(difficulty-1)`, 1.0 down to 0.40), scaling both slots and selection mix. |
@@ -300,7 +307,7 @@ warning (see below).
 
 | Field | Type | Required | Default | Units / range | Effect in generation |
 |---|---|---|---|---|---|
-| `name` | string | yes | — | `names.h` name | Resolved to picnum; unknown names are errors. |
+| `name` | string | yes | — | symbolic name (`names.h` or CON-only actor tile) | Resolved to picnum through the name table; unknown names are errors. |
 | `group` | string | yes | — | non-empty | Thematic group matched against the effective theme's non-empty `decor_groups`. |
 | `placement` | string | yes | — | `corner` \| `wall` \| `center` \| `scatter` | Candidate placement strategy inside the room: inner corners, inner wall lines at 1/4,1/2,3/4, center/1/8 span, or 96 seeded scatter points. |
 | `weight` | number | yes | — | finite, `> 0` | Relative likelihood among eligible, ceiling-fitting decor. |
@@ -389,8 +396,13 @@ preferred_kinds = ["ammo"]    # 3x selection weight for ammo in this room
 ## `names.resolved.toml`
 
 A cached name -> picnum table, written by `init-catalog` so a catalog can load
-without the engine checkout. It is read only when `--names-h` is omitted; when
-`--names-h` is passed, that file wins and `names.resolved.toml` is not read.
+without the engine checkout. It contains every `names.h` name plus any CON-only
+actor tile names (and decimal fallback names) drafted from `--con`. It is the
+sole name table when `--names-h` is omitted. When `--names-h` is passed and the
+cache is present, `names.h` is authoritative for same-name conflicts and the
+cache fills in names absent from `names.h`; an explicit `generate --names-h
+names.h` therefore still loads a catalog drafted from an older `names.h` plus
+CON-defined actor tile names.
 
 ### Fields of `[[name]]`
 
@@ -398,7 +410,7 @@ without the engine checkout. It is read only when `--names-h` is omitted; when
 |---|---|---|---|---|---|
 | `name` | string | yes | — | non-empty, unique | Symbolic sprite name used by catalog `name` fields. Duplicate names are errors. |
 | `picnum` | integer | yes | — | `0..=30719` | Resolved Build tile number. Tile 0 is valid. Out of range is an error. |
-| `source` | string | no | omitted | any string | Provenance metadata only (for example `"names.h:428"`). |
+| `source` | string | no | omitted | any string | Provenance metadata only (for example `"names.h:428"` for names.h or `"con:DEFS.CON:751"` for a CON define). |
 
 ### Annotated `names.resolved.toml` example
 
@@ -412,6 +424,11 @@ source = "names.h:428"  # optional provenance; not used in generation
 name = "TREE1"
 picnum = 908
 source = "names.h:262"
+
+[[name]]
+name = "ONFIRE"         # CON actor tile name absent from an older names.h
+picnum = 5152
+source = "con:DEFS.CON:751"
 ```
 
 The same `name`/`picnum` pairs can come from `--names-h`, whose accepted
@@ -446,13 +463,24 @@ in any order.
   that names another define is resolved before comparison.
 - `include` / `#include` are not followed. The tool warns naming the included
   file; pass every needed file with `--con`.
+- `actor` / `useractor` tile tokens may be `names.h` names, CON `define`
+  names, or decimal picnums. If a CON define names a picnum that no `names.h`
+  name owns, the define name is used as the tile name and the pair is written
+  to `names.resolved.toml` with `source = "con:<file>:<line>"`. If a `names.h`
+  name owns the picnum, the alias uses the `names.h` name instead. A bare
+  decimal with no name at all uses its normalized decimal spelling as the name
+  (for example `"5152"`).
+- An actor tile token that is both a `names.h` name and a CON define with a
+  different value warns and uses `names.h`. Two CON defines naming the same
+  picnum (with no `names.h` owner) warn; the first actor in `--con` order keeps
+  the name and later ones reuse it. Neither collision is fatal.
 
 ---
 
 ## `unclassified.toml`
 
-Written by `init-catalog` for names from `names.h` that matched no CON enemy
-row and no pattern. It is **not** a loader input: `generate` ignores it
+Written by `init-catalog` for names from `names.h` and CON-only actor tiles
+that matched no CON enemy row and no pattern. It is **not** a loader input: `generate` ignores it
 completely (even invalid TOML in it does not fail a map). `--merge` reads its
 `[[unclassified]]` tables only to collect existing `name`/`reviewed` pairs so
 it does not append a duplicate; it never promotes a name to a real category.
@@ -530,6 +558,7 @@ placement = "scatter"        # optional, default "scatter"
 blocking = true              # optional, default false (writes cstat 257)
 ```
 
-`init-catalog` also writes `names.resolved.toml` from the parsed `names.h`;
-see above. For a full worked harvest example, field-by-field outputs, and how
-these files feed `generate`, see [docs/cli.md](cli.md#harvest-mode-worked-example).
+`init-catalog` also writes `names.resolved.toml` from the parsed `names.h`
+plus CON-only actor tile names; see above. For a full worked harvest example,
+field-by-field outputs, and how these files feed `generate`, see
+[docs/cli.md](cli.md#harvest-mode-worked-example).

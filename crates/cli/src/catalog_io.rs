@@ -60,21 +60,32 @@ pub fn load_for_generate(request: &CatalogRequest) -> Result<Catalog> {
         Some(path) => Some(read_utf8(Path::new(path))?),
         None => None,
     };
-    let resolved_text = if names_h_text.is_none() && Path::new(&resolved_path).is_file() {
+    // The cached table is read whenever it exists, even with --names-h. An
+    // explicit names.h is still authoritative (same-name conflicts keep the
+    // names.h picnum), but names only in names.resolved.toml remain usable.
+    // This matters for CON-defined actor tile names that an older names.h does
+    // not contain: init-catalog records them in the catalog cache so later
+    // generate runs load the drafted catalog with or without --names-h.
+    let resolved_text = if Path::new(&resolved_path).is_file() {
         Some(read_utf8(Path::new(&resolved_path))?)
     } else {
         None
     };
 
-    let names = if let (Some(path), Some(text)) = (&names_h_path, &names_h_text) {
-        NameTableSource::NamesH(CatalogText { path, text })
-    } else if let Some(text) = &resolved_text {
-        NameTableSource::Resolved(CatalogText {
+    let names = match (&names_h_path, &names_h_text, &resolved_text) {
+        (Some(path), Some(text), Some(resolved)) => NameTableSource::NamesHWithResolved {
+            names_h: CatalogText { path, text },
+            resolved: CatalogText {
+                path: &resolved_path,
+                text: resolved,
+            },
+        },
+        (Some(path), Some(text), None) => NameTableSource::NamesH(CatalogText { path, text }),
+        (_, _, Some(resolved)) => NameTableSource::Resolved(CatalogText {
             path: &resolved_path,
-            text,
-        })
-    } else {
-        NameTableSource::None
+            text: resolved,
+        }),
+        (_, _, None) => NameTableSource::None,
     };
 
     let files = CatalogFiles {
