@@ -249,8 +249,10 @@ impl Draft {
     fn close_loop(&mut self) -> SectorRange {
         let first = self.loop_start.take().expect("close_loop without a push");
         let last = self.walls.len() - 1;
-        for index in first..last {
-            self.walls[index].point2 = (index + 1) as i16;
+        // Walk the walls of this loop except the last one; each points at the
+        // wall that follows it. `index` is the wall's position in `self.walls`.
+        for (index, wall) in self.walls.iter_mut().enumerate().take(last).skip(first) {
+            wall.point2 = (index + 1) as i16;
         }
         self.walls[last].point2 = first as i16;
         SectorRange {

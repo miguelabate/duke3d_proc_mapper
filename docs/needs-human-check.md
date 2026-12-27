@@ -2,9 +2,19 @@
 
 Things the generator cannot confirm without the game. The hand-built maps have no seed. Seeded layouts print the seed they used; the commands below include it.
 
+Paths below use two placeholders. Set them once in your shell before running the commands:
+
+```sh
+export REPO=/path/to/duke3d_proc_mapper   # this repository's root
+export DUKE3D_DIR=/path/to/your/duke3d    # the folder holding your own DUKE3D.GRP
+cd "$REPO"
+```
+
+The EDuke32 and Mapster32 binaries are the ones built from `vendor-ref/eduke32` (`scripts/init-vendor-ref.sh`). If you use binaries installed elsewhere, substitute their paths.
+
 ## Generate
 
-From the repo root (`/home/miguel/code/duke3d_proc_mapper`):
+From the repo root (`$REPO`):
 
 ```sh
 cargo run -p cli -- generate-room --out out/room.map
@@ -15,12 +25,12 @@ That writes a version 7 map with one square sector, player 1's start in the head
 ## Load in EDuke32
 
 Binary: `vendor-ref/eduke32/eduke32`.
-GRP: `/home/miguel/games/duke3d/DUKE3D.GRP` (folder passed with `-j`).
+GRP: `$DUKE3D_DIR/DUKE3D.GRP` (folder passed with `-j`).
 
 ```sh
-/home/miguel/code/duke3d_proc_mapper/vendor-ref/eduke32/eduke32 \
-  -j /home/miguel/games/duke3d \
-  -map /home/miguel/code/duke3d_proc_mapper/out/room.map
+$REPO/vendor-ref/eduke32/eduke32 \
+  -j $DUKE3D_DIR \
+  -map $REPO/out/room.map
 ```
 
 `-j` adds the GRP's folder to EDuke32's search list so it finds `DUKE3D.GRP` as the base game; `-map` loads our file. Do not use `-g` for the base GRP: it only adds extra game data, and on its own EDuke32 reports "Found no recognized game data!" (seen on the NAS, 2026-11-28). Flags are in `source/duke3d/src/cmdline.cpp`. If the GRP is missing, the game will not start; that is an environment gap, not a map-format failure. The game needs a real display: with SDL's dummy video driver it stalls during the game-data search, so this check cannot run headless.
@@ -39,9 +49,9 @@ Checklist:
 Binary: `vendor-ref/eduke32/mapster32`. A bare `.map` argument is the board (`source/duke3d/src/astub.cpp`).
 
 ```sh
-/home/miguel/code/duke3d_proc_mapper/vendor-ref/eduke32/mapster32 \
-  -j /home/miguel/games/duke3d \
-  /home/miguel/code/duke3d_proc_mapper/out/room.map
+$REPO/vendor-ref/eduke32/mapster32 \
+  -j $DUKE3D_DIR \
+  $REPO/out/room.map
 ```
 
 Checklist:
@@ -70,9 +80,9 @@ That writes a version 7 map: sector 0 is an 8-tile start room, sector 1 is a 4-t
 ### Load in EDuke32
 
 ```sh
-/home/miguel/code/duke3d_proc_mapper/vendor-ref/eduke32/eduke32 \
-  -j /home/miguel/games/duke3d \
-  -map /home/miguel/code/duke3d_proc_mapper/out/two_rooms.map
+$REPO/vendor-ref/eduke32/eduke32 \
+  -j $DUKE3D_DIR \
+  -map $REPO/out/two_rooms.map
 ```
 
 Checklist:
@@ -87,9 +97,9 @@ Checklist:
 ### Open in Mapster32
 
 ```sh
-/home/miguel/code/duke3d_proc_mapper/vendor-ref/eduke32/mapster32 \
-  -j /home/miguel/games/duke3d \
-  /home/miguel/code/duke3d_proc_mapper/out/two_rooms.map
+$REPO/vendor-ref/eduke32/mapster32 \
+  -j $DUKE3D_DIR \
+  $REPO/out/two_rooms.map
 ```
 
 Checklist:
@@ -122,9 +132,9 @@ The first command is the one in `AGENTS.md`. It writes a spanning tree (no extra
 Binary: `vendor-ref/eduke32/eduke32`. Repeat for each file above. Example for seed 1 with loops:
 
 ```sh
-/home/miguel/code/duke3d_proc_mapper/vendor-ref/eduke32/eduke32 \
-  -j /home/miguel/games/duke3d \
-  -map /home/miguel/code/duke3d_proc_mapper/out/m3_seed1_loops.map
+$REPO/vendor-ref/eduke32/eduke32 \
+  -j $DUKE3D_DIR \
+  -map $REPO/out/m3_seed1_loops.map
 ```
 
 Checklist, for seed 1 (no loops) and for seeds 1 and 2 (two loops):
@@ -141,9 +151,9 @@ Checklist, for seed 1 (no loops) and for seeds 1 and 2 (two loops):
 Binary: `vendor-ref/eduke32/mapster32`. Example:
 
 ```sh
-/home/miguel/code/duke3d_proc_mapper/vendor-ref/eduke32/mapster32 \
-  -j /home/miguel/games/duke3d \
-  /home/miguel/code/duke3d_proc_mapper/out/m3_seed1_loops.map
+$REPO/vendor-ref/eduke32/mapster32 \
+  -j $DUKE3D_DIR \
+  $REPO/out/m3_seed1_loops.map
 ```
 
 Checklist, for the same three maps:
@@ -180,9 +190,9 @@ cargo run -p cli -- generate --seed 1 --rooms 10 --loops 2 --out out/m4_seed1_lo
 Binary: `vendor-ref/eduke32/eduke32`. Repeat for each file. Example for the seeded map:
 
 ```sh
-/home/miguel/code/duke3d_proc_mapper/vendor-ref/eduke32/eduke32 \
-  -j /home/miguel/games/duke3d \
-  -map /home/miguel/code/duke3d_proc_mapper/out/m4_seed1.map
+$REPO/vendor-ref/eduke32/eduke32 \
+  -j $DUKE3D_DIR \
+  -map $REPO/out/m4_seed1.map
 ```
 
 Checklist, for the single room, the two-room map, and seed 1 (no loops and two loops):
@@ -198,9 +208,9 @@ Checklist, for the single room, the two-room map, and seed 1 (no loops and two l
 Binary: `vendor-ref/eduke32/mapster32`. Example:
 
 ```sh
-/home/miguel/code/duke3d_proc_mapper/vendor-ref/eduke32/mapster32 \
-  -j /home/miguel/games/duke3d \
-  /home/miguel/code/duke3d_proc_mapper/out/m4_seed1.map
+$REPO/vendor-ref/eduke32/mapster32 \
+  -j $DUKE3D_DIR \
+  $REPO/out/m4_seed1.map
 ```
 
 Checklist, for the same maps:
@@ -261,7 +271,7 @@ prints one unreviewed-summary warning; that is expected. `--strict-catalog`
 and `--shareware` still fail on the shipped catalog until a human reviews it.
 Textures are still the fixture `BRICK` tile (milestone 8).
 
-From the repo root (`/home/miguel/code/duke3d_proc_mapper`). `out/` is
+From the repo root (`$REPO`). `out/` is
 git-ignored.
 
 ```sh
@@ -282,9 +292,9 @@ tiers, and fewer scarce ammo/health/armor pickups at difficulty 5.
 Same `-j` rule as the earlier checks; do not use `-g` for the base GRP.
 
 ```sh
-/home/miguel/code/duke3d_proc_mapper/vendor-ref/eduke32/eduke32 \
-  -j /home/miguel/games/duke3d \
-  -map /home/miguel/code/duke3d_proc_mapper/out/m7_seed1_d3.map
+$REPO/vendor-ref/eduke32/eduke32 \
+  -j $DUKE3D_DIR \
+  -map $REPO/out/m7_seed1_d3.map
 ```
 
 Repeat for `out/m7_seed1_d1.map`, `out/m7_seed1_d5.map`, and
@@ -307,9 +317,9 @@ Checklist:
 Same GRP folder and bare `.map` argument as the earlier checks.
 
 ```sh
-/home/miguel/code/duke3d_proc_mapper/vendor-ref/eduke32/mapster32 \
-  -j /home/miguel/games/duke3d \
-  /home/miguel/code/duke3d_proc_mapper/out/m7_seed1_d3.map
+$REPO/vendor-ref/eduke32/mapster32 \
+  -j $DUKE3D_DIR \
+  $REPO/out/m7_seed1_d3.map
 ```
 
 Checklist:
@@ -334,13 +344,13 @@ textures/shade/visibility, decor vertical fit, `--keys` locked doors with one
 wall-aligned `ACCESSSWITCH` sprite per lock, `--secrets`, and
 `init-catalog --art`.
 
-Same base GRP rules as all earlier checks: use `-j /home/miguel/games/duke3d`
+Same base GRP rules as all earlier checks: use `-j $DUKE3D_DIR`
 and `-map <path>` with EDuke32 (never `-g` for the base GRP). `out/` is
 git-ignored.
 
 ### Generate the M8 maps
 
-From the repo root (`/home/miguel/code/duke3d_proc_mapper`):
+From the repo root (`$REPO`):
 
 ```sh
 cargo run -p cli -- generate-room --out out/m8_room.map
@@ -386,9 +396,9 @@ with `--catalog` only if it is strict-valid/reviewed as needed.
 ### Load in EDuke32
 
 ```sh
-/home/miguel/code/duke3d_proc_mapper/vendor-ref/eduke32/eduke32 \
-  -j /home/miguel/games/duke3d \
-  -map /home/miguel/code/duke3d_proc_mapper/out/m8_keys_secrets.map
+$REPO/vendor-ref/eduke32/eduke32 \
+  -j $DUKE3D_DIR \
+  -map $REPO/out/m8_keys_secrets.map
 ```
 
 Repeat for `out/m8_room.map`, `out/m8_two_rooms.map`, `out/m8_nocat.map`,
@@ -409,9 +419,9 @@ Checklist:
 ### Open in Mapster32
 
 ```sh
-/home/miguel/code/duke3d_proc_mapper/vendor-ref/eduke32/mapster32 \
-  -j /home/miguel/games/duke3d \
-  /home/miguel/code/duke3d_proc_mapper/out/m8_keys_secrets.map
+$REPO/vendor-ref/eduke32/mapster32 \
+  -j $DUKE3D_DIR \
+  $REPO/out/m8_keys_secrets.map
 ```
 
 Checklist:

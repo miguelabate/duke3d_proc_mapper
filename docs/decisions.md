@@ -303,7 +303,7 @@ No sector/wall counts, wall coordinates, portal links, or non-exit sprites chang
 
 **Decision.** Every carved `ST_20` door sector is now `DOOR_DEPTH_UNITS = 64` Build units deep along the passage (1/16 tile) instead of a full 1-tile (1024-unit) slice. The opening across the passage stays 2 tiles (2048 Build units), so Duke (`clipdist` 164) still fits when the door is open. The depth is a named constant in `crates/mapgen/src/layout.rs` with the stock measurement in its comment.
 
-**Stock measurement (source: local `/home/miguel/games/duke3d/DUKE3D.GRP`, read-only measurement in `/tmp`, never copied or committed).** E1L1–E1L6 (E1L7 and E1L8 contain no lotag-20 sectors) contain 83 four-wall lotag-20 door sectors. Their depth (length of the solid side walls, i.e. the short dimension along the passage) in Build units:
+**Stock measurement (source: a local `DUKE3D.GRP`, read-only measurement in `/tmp`, never copied or committed).** E1L1–E1L6 (E1L7 and E1L8 contain no lotag-20 sectors) contain 83 four-wall lotag-20 door sectors. Their depth (length of the solid side walls, i.e. the short dimension along the passage) in Build units:
 
 | depth | 32 | 45 | 60 | 64 | 91 | 128 | 181 | 192 | 256 | 272 | 896 | 1024 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
