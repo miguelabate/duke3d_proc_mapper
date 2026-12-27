@@ -342,7 +342,10 @@ output field)."#)]
         ///
         /// Only `useractor` blocks whose type sets the badguy bits (enemy or
         /// enemystayput) become enemies. A classic `actor` is not an enemy.
-        /// Without any `--con`, `enemies.toml` is empty.
+        /// Without any `--con`, `enemies.toml` is empty. `define` directives
+        /// from all `--con` files are resolved together independent of order
+        /// (duplicates keep the first in `--con` order; cycles are errors;
+        /// expressions are rejected). `include` lines warn and are not followed.
         #[arg(long, action = clap::ArgAction::Append)]
         con: Vec<PathBuf>,
 

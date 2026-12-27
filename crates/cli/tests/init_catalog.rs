@@ -320,6 +320,94 @@ fn art_parse_errors_are_readable() {
 }
 
 #[test]
+fn con_defines_resolve_across_files_in_the_order_the_user_passed_them() {
+    let dir = tmp("init_con_defines");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("names.h"),
+        "#define LIZTROOP 1680\n#define SHOTGUNAMMO 49\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("patterns.toml"), "").unwrap();
+    std::fs::write(dir.join("DEFS.CON"), "define NO 0\ndefine YES 1\n").unwrap();
+    std::fs::write(
+        dir.join("USER.CON"),
+        "define CAMERASDESTRUCTABLE NO\n\
+define FREEZERHURTOWNER YES\n\
+define TROOPSTRENGTH 30\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("GAME.CON"),
+        "useractor enemy LIZTROOP TROOPSTRENGTH\nenda\n",
+    )
+    .unwrap();
+    let out = dir.join("catalog");
+    let game = dir.join("GAME.CON").display().to_string();
+    let defs = dir.join("DEFS.CON").display().to_string();
+    let user = dir.join("USER.CON").display().to_string();
+    for con_files in [[&game, &defs, &user], [&user, &defs, &game]] {
+        let mut args = vec![
+            "init-catalog".to_string(),
+            "--names-h".to_string(),
+            dir.join("names.h").display().to_string(),
+            "--patterns".to_string(),
+            dir.join("patterns.toml").display().to_string(),
+            "--out".to_string(),
+            out.display().to_string(),
+            "--dry-run".to_string(),
+        ];
+        for con in con_files {
+            args.push("--con".to_string());
+            args.push(con.to_string());
+        }
+        let output = run(&args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(stdout.contains("name = \"LIZTROOP\""), "{stdout}");
+        assert!(stdout.contains("tier = 1"), "{stdout}");
+    }
+    assert!(
+        !out.exists(),
+        "dry-run must not create the output directory"
+    );
+}
+
+#[test]
+fn con_define_cycle_across_files_is_a_readable_error() {
+    let dir = tmp("init_con_cycle");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("names.h"), "#define LIZTROOP 1680\n").unwrap();
+    std::fs::write(dir.join("patterns.toml"), "").unwrap();
+    std::fs::write(dir.join("A.CON"), "define A B\n").unwrap();
+    std::fs::write(dir.join("B.CON"), "define B A\n").unwrap();
+    let out = dir.join("catalog");
+    let output = run(&[
+        "init-catalog".into(),
+        "--names-h".into(),
+        dir.join("names.h").display().to_string(),
+        "--con".into(),
+        dir.join("A.CON").display().to_string(),
+        "--con".into(),
+        dir.join("B.CON").display().to_string(),
+        "--patterns".into(),
+        dir.join("patterns.toml").display().to_string(),
+        "--out".into(),
+        out.display().to_string(),
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("cycle"), "{stderr}");
+    assert!(stderr.contains("A.CON:1"), "{stderr}");
+    assert!(stderr.contains("B.CON:1"), "{stderr}");
+    assert!(!out.exists(), "a failed run must not write a catalog");
+}
+
+#[test]
 fn a_missing_names_h_is_an_error_and_does_not_touch_the_shipped_catalog() {
     let shipped = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../catalogs/enemies.toml");
     let before = std::fs::read(&shipped).expect("shipped catalog");

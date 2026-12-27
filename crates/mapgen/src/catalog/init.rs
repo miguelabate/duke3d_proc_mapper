@@ -183,7 +183,9 @@ pub fn init_catalog(request: &InitCatalogRequest<'_>) -> Result<DraftCatalog, In
         )));
     }
     let patterns = patterns::parse_patterns(&request.patterns)?;
-    let bundle = parse_all_con(request.con_files)?;
+    // All --con files are parsed as one pool so a define in any of them can
+    // satisfy a reference in another, regardless of --con order.
+    let bundle = con::parse_con_files(request.con_files)?;
     let mut warnings = bundle.warnings;
     let by_picnum = picnum_index(&names)?;
     let enemies_from_con = resolve_actors(
@@ -334,47 +336,6 @@ struct ResolvedActor {
     enemy: bool,
     strength: Option<i32>,
     source: String,
-}
-
-struct ConBundle {
-    actors: Vec<(String, ConActor)>,
-    defines: BTreeMap<String, i32>,
-    warnings: Vec<String>,
-}
-
-fn parse_all_con(files: &[CatalogText<'_>]) -> Result<ConBundle, InitCatalogError> {
-    let mut actors = Vec::new();
-    let mut defines = BTreeMap::new();
-    let mut warnings = Vec::new();
-    for file in files {
-        let parsed = con::parse_con(file)?;
-        for (name, value) in parsed.defines {
-            match defines.entry(name) {
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    entry.insert(value);
-                }
-                std::collections::btree_map::Entry::Occupied(entry) => {
-                    if *entry.get() != value {
-                        warnings.push(format!(
-                            "{}: ignored redefinition of `{}` to {value} (kept {}, first file wins)",
-                            file.path,
-                            entry.key(),
-                            entry.get()
-                        ));
-                    }
-                }
-            }
-        }
-        for actor in parsed.actors {
-            actors.push((file.path.to_string(), actor));
-        }
-        warnings.extend(parsed.warnings);
-    }
-    Ok(ConBundle {
-        actors,
-        defines,
-        warnings,
-    })
 }
 
 fn picnum_index(names: &NameTable) -> Result<BTreeMap<i16, &str>, InitCatalogError> {
@@ -1816,6 +1777,100 @@ source = \"hand\"\n\
         assert_eq!(class_of("TREE1").as_deref(), Some("decor"));
         assert_eq!(class_of("HEALTHBOX"), None);
         assert_eq!(class_of("SHIELD").as_deref(), Some("pickup:armor"));
+    }
+
+    fn draft_with_con(files: &[CatalogText<'_>]) -> DraftCatalog {
+        init_catalog(&InitCatalogRequest {
+            names_h: CatalogText {
+                path: "names.h",
+                text: NAMES,
+            },
+            con_files: files,
+            patterns: CatalogText {
+                path: "patterns.toml",
+                text: PATTERNS,
+            },
+            harvest_maps: &[],
+            art: &[],
+            theme_name: "default",
+            tool_version: "0.1.0",
+            existing: None,
+        })
+        .unwrap_or_else(|err| panic!("{err}"))
+    }
+
+    #[test]
+    fn actor_strengths_using_another_files_defines_set_the_right_tier_in_both_orders() {
+        // GAME.CON refers to strength defines that live in USER.CON, as the
+        // stock files do. The result must not depend on --con order.
+        let game = CatalogText {
+            path: "GAME.CON",
+            text: "\
+useractor enemy LIZTROOP TROOPSTRENGTH
+enda
+useractor enemy ENEMYAMMO
+strength PIGCOPSTRENGTH
+enda
+",
+        };
+        let user = CatalogText {
+            path: "USER.CON",
+            text: "\
+define TROOPSTRENGTH 30
+define PIGCOPSTRENGTH 100
+",
+        };
+        for files in [[game, user], [user, game]] {
+            let draft = draft_with_con(&files);
+            assert!(
+                draft.enemies.contains("name = \"LIZTROOP\"\ntier = 1"),
+                "{}",
+                draft.enemies
+            );
+            assert!(
+                draft.enemies.contains("name = \"ENEMYAMMO\"\ntier = 3"),
+                "{}",
+                draft.enemies
+            );
+            assert!(
+                !draft
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("tier stays at the default")),
+                "cross-file strengths must not fall back to the default tier: {:?}",
+                draft.warnings
+            );
+        }
+    }
+
+    #[test]
+    fn duplicate_define_across_files_keeps_the_first_in_con_order_and_warns() {
+        let first = CatalogText {
+            path: "DEFS.CON",
+            text: "define TROOPSTRENGTH 30\n",
+        };
+        let second = CatalogText {
+            path: "USER.CON",
+            text: "define TROOPSTRENGTH 100\n",
+        };
+        let game = CatalogText {
+            path: "GAME.CON",
+            text: "useractor enemy LIZTROOP TROOPSTRENGTH\nenda\n",
+        };
+        let draft = draft_with_con(&[game, first, second]);
+        assert!(
+            draft.enemies.contains("name = \"LIZTROOP\"\ntier = 1"),
+            "{}",
+            draft.enemies
+        );
+        assert!(
+            draft.warnings.iter().any(|warning| {
+                warning.contains("USER.CON:1: ignored redefinition")
+                    && warning.contains("`TROOPSTRENGTH` to 100 (kept 30)")
+            }),
+            "{:?}",
+            draft.warnings
+        );
     }
 
     #[test]

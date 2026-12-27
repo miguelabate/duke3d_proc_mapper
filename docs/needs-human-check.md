@@ -245,7 +245,7 @@ cargo run -p cli -- init-catalog \
   --dry-run
 ```
 
-`GAME.CON` is not in the source checkout. Pass the CON files from your game data if you have them. Without `--con`, `enemies.toml` stays empty: a name is an enemy only when CON marks `useractor` enemy or enemystayput. The pattern table is `data/name-patterns.toml`; without `--patterns`, `init-catalog` finds it by searching upward from the current working directory, so run from the repo root or pass `--patterns <path>`.
+`GAME.CON` is not in the source checkout. Pass the CON files from your game data if you have them; pass every file you need (`GAME.CON`, `DEFS.CON`, `USER.CON`, `FLAMETHROWER.CON`, etc.) with repeated `--con`. Defines are resolved across all passed CON files together and independent of order, so `USER.CON` can use `NO`/`YES` from `DEFS.CON` and `GAME.CON` can use strength defines from `USER.CON`; `include` lines are warned about, not followed. Without `--con`, `enemies.toml` stays empty: a name is an enemy only when CON marks `useractor` enemy or enemystayput. The pattern table is `data/name-patterns.toml`; without `--patterns`, `init-catalog` finds it by searching upward from the current working directory, so run from the repo root or pass `--patterns <path>`.
 
 ```sh
 cargo run -p cli -- init-catalog \
