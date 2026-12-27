@@ -448,7 +448,7 @@ in generated maps is a `NUKEBUTTON` sprite (picnum 142) in the farthest room.
 
 ## `.CON` files — Duke 3D's scripting language
 
-**What they are.** The Compact/`CON` script files define actors, actions,
+**What they are.** The `CON` script files (game scripts written in the CON language) define actors, actions,
 states, sounds, music, level tables, game variables and tunables. Stock files
 are `GAME.CON` (main script), `DEFS.CON` (labels/tile numbers, sound/music/
 level definitions) and `USER.CON` (tunables and per-game settings). They are
@@ -695,9 +695,10 @@ PR #15 (see [docs/decisions.md](decisions.md)).
   checkout. Do not turn a missing `names.h` name into a guessed picnum; use a
   CON define (cached by `init-catalog`) or review the tile manually.
 - `names.resolved.toml` and `names.h` are two different formats. The catalog
-  loader treats them as alternatives; the CLI's `--names-h` flag expects the
-  `#define` text format, while `names.resolved.toml` is TOML with `[[name]]`
-  rows.
+  loader treats them as alternatives. `init-catalog --names-h` and
+  `generate --names-h` expect the `#define` text format, while
+  `tile-gallery --names-h` accepts either; `names.resolved.toml` is TOML with
+  `[[name]]` rows.
 
 ---
 
