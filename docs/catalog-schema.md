@@ -414,6 +414,34 @@ defines are errors.
 
 ---
 
+## CON inputs (`init-catalog --con`)
+
+`--con` files are inputs to `init-catalog`, not files `generate` reads. The
+tool scans `actor`/`useractor` blocks for enemy signals and strengths, and
+uses `define NAME VALUE` directives to resolve those names and numbers.
+
+All `--con` files are resolved as one pool, independent of `--con` order:
+first every raw `define` from every file is collected; then all names are
+resolved together with repeated passes (so define chains can cross files, and
+a file passed earlier can use a define from a file passed later); finally
+actors are read with the combined table. `USER.CON` using `NO`/`YES` from
+`DEFS.CON`, and `GAME.CON` using strength defines from `USER.CON`, both work
+in any order.
+
+- Values are decimal integers or another define. Expressions such as `1+2` or
+  `A+B` are errors naming the file and line.
+- Cycles (including cycles spanning files) are errors naming the file and
+  line of each define in the cycle. Unresolvable names report that the value
+  is not a decimal integer or a known define.
+- Duplicates keep the first definition in `--con` command-line order (then
+  earlier line within a file). A later redefinition with a different value
+  warns and keeps the first value; the same value is quiet. A redefinition
+  that names another define is resolved before comparison.
+- `include` / `#include` are not followed. The tool warns naming the included
+  file; pass every needed file with `--con`.
+
+---
+
 ## `unclassified.toml`
 
 Written by `init-catalog` for names from `names.h` that matched no CON enemy

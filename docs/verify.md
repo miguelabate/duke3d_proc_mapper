@@ -394,9 +394,9 @@ Confirmed again, same file as milestone 5: `#define NAME <decimal>`, blank lines
 | Enemy bits | `actors.h` `uactortypes_t`: `notenemy`, `enemy`, `enemystayput` (0, 1, 2). `gamedef.cpp` around line 3236 warns that the type must be 0, 1, 2 or those with 4 added. Around line 3265: bit 0 sets `SFLAG_BADGUY`, bit 1 sets `SFLAG_BADGUY` and `SFLAG_BADGUYSTAYPUT`, bit 2 of the low check is invalid (`j & 3 == 3`), and `j > 6` is invalid. | Types 1, 2, 5, 6 are enemies. 0 and 4 are not. 3 and 7 are errors. The three names are accepted because that warning names them. A `define` of the same name wins. `enemy+4` is not evaluated. |
 | Classic `actor` | The same case sets the badguy flags only when `tw == CON_USERACTOR`. | `actor` is not an enemy signal. |
 | `eventloadactor` | Same case, then `continue` before the flag assignment (around line 3254). | Parsed only far enough to skip the header. Not an enemy. |
-| `define` | `CON_DEFINE` around line 2876. A conflicting redefinition warns and keeps the old value. | Decimal or another define. Expressions are rejected. First value wins. |
+| `define` | `CON_DEFINE` around line 2876. A conflicting redefinition warns and keeps the old value. | Decimal or another define. Expressions are rejected. First value wins. Across all `--con` files the definitions are one pool: the first occurrence in `--con` order wins, resolution is repeated globally so chains and references may cross files in any order, and cycles are errors naming file and line (`docs/decisions.md`). |
 | Strings and comments | Quote skip around line 6052: a `"` ends at the next `"`, no backslash escape. | `//` and `/* */` are skipped. A quoted word is not an actor. |
-| Includes | `include`, `#include`, `includedefault`, `includeoptional` are keywords. | Not followed. The warning names the path so the user can pass `--con`. |
+| Includes | `include`, `#include`, `includedefault`, `includeoptional` are keywords. | Not followed. The warning names the path so the user can pass `--con`. All passed files share one define pool. |
 
 `A_InitEnemyFlags` in `game.cpp` (around line 6125) hardcodes a Duke enemy list. That list is not used. The spec says CON is the signal, and copying that array into the catalog would classify names the user's CON did not mark.
 

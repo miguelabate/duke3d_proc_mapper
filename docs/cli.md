@@ -246,7 +246,7 @@ write `rooms.toml`; `generate` uses the built-in room budgets then.
 |---|---|---|---|
 | `--names-h <path>` | required | existing `names.h` file | Parses `#define NAME <decimal>` lines (decimal only, comments/blank lines allowed). Required by clap. Every name is cached in `names.resolved.toml`. |
 | `--out <dir>` | required | directory path | Output directory. Created if needed; an existing non-directory is an error. Required by clap. |
-| `--con <path>` | none | repeatable CON file | Scans CON `actor`/`useractor`. Only `useractor` types with badguy bits (`enemy`/`enemystayput`) become enemies; classic `actor` is not an enemy. Without `--con`, `enemies.toml` is empty. Repeat for `GAME.CON`, `DEFS.CON`, etc. |
+| `--con <path>` | none | repeatable CON file | Scans CON `actor`/`useractor`. Only `useractor` types with badguy bits (`enemy`/`enemystayput`) become enemies; classic `actor` is not an enemy. Without `--con`, `enemies.toml` is empty. Repeat for `GAME.CON`, `DEFS.CON`, `USER.CON`, etc.; defines are resolved across all `--con` files together, independent of order (see CON defines below). `include` lines are warned about, not followed. |
 | `--harvest-maps <path>` | none | repeatable `.map` file or directory | Harvests user-supplied version 7 maps: one theme per map named after its file stem, texture weights by usage, sprite weights/sources for picnums seen. Directories read `*.map` in that directory only, sorted. See Harvest mode. |
 | `--shareware-maps <path>` | none | repeatable `.map` file or directory | Harvests like `--harvest-maps` and also sets `shareware = true` on every picnum that appears (sprites, walls, floors, ceilings). Assets not seen stay `"unknown"`. Same file in both lists is read once and marked shareware. |
 | `--art <path>` | none | repeatable directory of `*.ART` or explicit ART files | Reads Build ART v1 headers and copies `tilesiz[picnum].y` into `tile_height` on drafted decor rows. Directory contributes `*.ART` sorted; later sources override duplicate picnums. Unmatched decor warns and omits `tile_height`. User-supplied files only; no ART/GRP is committed. |
@@ -255,6 +255,29 @@ write `rooms.toml`; `generate` uses the built-in room budgets then.
 | `--merge` | off | flag | Keeps existing file text/rows and appends only names (or theme names) not already present. Never rewrites a `reviewed = true` row (or any existing row). `names.resolved.toml` is rebuilt from this run's `names.h` plus old names it does not define. An old unclassified name is not promoted. |
 | `--force` | off | flag | Replaces the six output files fresh. Without `--force` or `--merge`, any existing output file is an error and nothing is written. If both `--merge` and `--force` are passed, merge wins and a warning is printed. |
 | `--dry-run` | off | flag | Prints each output path and body plus the summary; does not create `--out` or write files. Still validates inputs and enforces the overwrite check (use `--force`/`--merge` to preview over existing files). |
+
+### CON defines
+
+All `--con` files are parsed as one pool. Every `define NAME VALUE` directive
+from every file is collected first; the names are then resolved together with
+repeated passes, and only then are `actor`/`useractor` blocks read using the
+combined table. This makes cross-file references work in any `--con` order:
+`USER.CON` may use `NO`/`YES` from `DEFS.CON`, and `GAME.CON` may use strength
+defines such as `TROOPSTRENGTH` from `USER.CON`, even when `GAME.CON` is passed
+first. Chains through several files work too.
+
+- Values are decimal integers or another define. Expressions (`1+2`, `A+B`)
+  are rejected; each error names the file and line.
+- Define cycles (including cycles spanning files) are errors that name the
+  file and line of each define in the cycle. Unresolvable names report that
+  the value is not a decimal integer or a known define.
+- Duplicates keep the **first** definition in `--con` command-line order
+  (then earlier line within a file); resolution itself does not depend on
+  that order. A later redefinition with a different value warns and keeps the
+  first value; the same value is quiet. A redefinition that names another
+  define is resolved before it is compared.
+- `include` / `#include` are not followed: the tool warns naming the included
+  file. Pass each needed file with `--con`.
 
 ### Outputs and what each contains
 
@@ -284,7 +307,9 @@ what they actually use into a draft catalog that lines up with real assets.
   `source` line provenance.
 - `--con` (optional): `useractor` actor blocks identify enemies. Without a CON
   file, no name is classified as an enemy, so `enemies.toml` is empty (patterns
-  never classify enemies).
+  never classify enemies). Defines are resolved across all `--con` files as
+  one pool, independent of `--con` order (see CON defines above); `include`
+  lines are warned about, not followed.
 - `data/name-patterns.toml` (or `--patterns`): classifies pickups and decor by
   name pattern. First match in file order wins; unmatched names go to
   `unclassified.toml`. Without `--patterns`, `init-catalog` finds
@@ -499,8 +524,10 @@ duke3d-mapgen init-catalog \
   --names-h vendor-ref/eduke32/source/duke3d/src/names.h \
   --out out/draft-catalog --dry-run
 
-# Write a draft with CON enemies and harvested maps.
-duke3d-mapgen init-catalog --names-h names.h --con GAME.CON \
+# Write a draft with CON enemies and harvested maps. Defines may cross files
+# (for example GAME.CON using strength defines from USER.CON).
+duke3d-mapgen init-catalog --names-h names.h \
+  --con GAME.CON --con DEFS.CON --con USER.CON \
   --harvest-maps out/room.map --out out/draft-catalog
 
 # Update an existing catalog without touching reviewed rows.

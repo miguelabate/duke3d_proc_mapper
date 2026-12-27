@@ -28,6 +28,10 @@
 //!   positional number when the value resolves. `ends` ends a `state`, not
 //!   the actor; only `enda` does.
 //! - `include` / `#include` are not followed. The caller passes each file.
+//!   Every `--con` file is parsed as one pool: defines are collected from all
+//!   files first, resolved together (so a file may use a define from another
+//!   file regardless of `--con` order), then actors are read with the
+//!   combined table. `docs/decisions.md` records this.
 //!
 //! Keywords are the lowercase strings in `data/con-keywords.txt`, copied from
 //! `vm_keywords[]`. The engine's `hash_find` is case-sensitive. We accept any
@@ -38,7 +42,8 @@
 //! (around line 6052). There is no backslash escape. `//` and `/* */`
 //! comments are skipped. Define values are decimal integers or another
 //! define, not expressions: the pinned `names.h` has no expressions, and
-//! this parser does not evaluate `1+2`.
+//! this parser does not evaluate `1+2`. Cycles (including across files) are
+//! errors that name the file and line of each define in the cycle.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -78,6 +83,9 @@ impl ActorKind {
     }
 }
 
+/// Single-file view of a parse, kept for the unit tests. Production callers
+/// use [`parse_con_files`] so every `--con` file shares one define table.
+#[cfg(test)]
 #[derive(Clone, Debug)]
 pub(crate) struct ConParse {
     pub actors: Vec<ConActor>,
@@ -85,20 +93,82 @@ pub(crate) struct ConParse {
     pub warnings: Vec<String>,
 }
 
+/// All `--con` inputs parsed as one pool. Actors keep the path of the file
+/// they came from for `source` and diagnostics. Errors name a file and line.
+#[derive(Clone, Debug)]
+pub(crate) struct ConFilesParse {
+    pub actors: Vec<(String, ConActor)>,
+    pub defines: BTreeMap<String, i32>,
+    pub warnings: Vec<String>,
+}
+
 /// Parse one CON snippet. Errors name `text.path` and the line.
+#[cfg(test)]
 pub(crate) fn parse_con(text: &CatalogText<'_>) -> Result<ConParse, CatalogError> {
-    let tokens = tokenize(text)?;
+    let parsed = parse_con_files(std::slice::from_ref(text))?;
+    Ok(ConParse {
+        actors: parsed.actors.into_iter().map(|(_, actor)| actor).collect(),
+        defines: parsed.defines,
+        warnings: parsed.warnings,
+    })
+}
+
+/// Parse every CON file together.
+///
+/// The flow has three phases because a define in one file may name a define
+/// in another file, and the user's `--con` order (for example GAME.CON
+/// before DEFS.CON and USER.CON, the order the engine's own includes appear
+/// in) must not decide whether a reference resolves:
+///
+/// 1. Tokenize each file once and collect every raw `define` from every file
+///    into one ordered list. Nothing is resolved yet.
+/// 2. Resolve all names globally with repeated passes over that list. A name
+///    reference may cross files and may chain through several defines. The
+///    first definition in `--con` order wins duplicates; resolution itself
+///    does not depend on which file came first. Unresolvable names and
+///    cycles are errors.
+/// 3. Read `actor` / `useractor` blocks in each file using the combined
+///    resolved table, so strengths and tile names can use defines from any
+///    input file.
+pub(crate) fn parse_con_files(files: &[CatalogText<'_>]) -> Result<ConFilesParse, CatalogError> {
+    // Phase 0: tokenize every file. Tokens stay alive for phases 1 and 3.
+    let mut tokenized: Vec<(&CatalogText<'_>, Vec<Token>)> = Vec::with_capacity(files.len());
+    for file in files {
+        let tokens = tokenize(file)?;
+        tokenized.push((file, tokens));
+    }
+
+    // Phase 1: collect raw define directives across all files in input order.
     let mut problems = Vec::new();
     let mut warnings = Vec::new();
-    let defines = collect_defines(text.path, &tokens, &mut problems, &mut warnings);
+    let mut raw_defines = Vec::new();
+    for (file, tokens) in &tokenized {
+        collect_raw_defines(file.path, tokens, &mut raw_defines, &mut problems);
+    }
     if !problems.is_empty() {
         return Err(CatalogError::from_problems(problems));
     }
-    let actors = collect_actors(text.path, &tokens, &defines, &mut problems, &mut warnings);
+
+    // Phase 2: resolve the combined define pool, then compare duplicates and
+    // report any cycle or unknown value.
+    let defines = resolve_defines(&raw_defines, &mut problems, &mut warnings);
     if !problems.is_empty() {
         return Err(CatalogError::from_problems(problems));
     }
-    Ok(ConParse {
+
+    // Phase 3: read actors with the full resolved table, so cross-file
+    // defines work for actor tiles, useractor types, and strengths.
+    let mut actors = Vec::new();
+    for (file, tokens) in &tokenized {
+        let file_actors = collect_actors(file.path, tokens, &defines, &mut problems, &mut warnings);
+        for actor in file_actors {
+            actors.push((file.path.to_string(), actor));
+        }
+    }
+    if !problems.is_empty() {
+        return Err(CatalogError::from_problems(problems));
+    }
+    Ok(ConFilesParse {
         actors,
         defines,
         warnings,
@@ -256,15 +326,24 @@ fn is_token_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | '/' | '\\' | '*' | '+')
 }
 
-fn collect_defines(
-    path: &str,
-    tokens: &[Token],
+/// One raw `define NAME VALUE` directive, kept with its file and line until
+/// the global resolution phase can turn VALUE into a number.
+struct RawDefine<'a> {
+    path: &'a str,
+    line: u32,
+    name: &'a str,
+    value: &'a str,
+}
+
+/// Phase 1: scan one file's tokens and append its raw defines, in file order,
+/// to the shared list. This does not resolve anything; a value may be a name
+/// defined in a file that has not been visited yet.
+fn collect_raw_defines<'a>(
+    path: &'a str,
+    tokens: &'a [Token],
+    raw: &mut Vec<RawDefine<'a>>,
     problems: &mut Vec<CatalogProblem>,
-    warnings: &mut Vec<String>,
-) -> BTreeMap<String, i32> {
-    // Raw pairs first, then resolve. A define may name another define, so
-    // one left-to-right pass is not enough. Cycles are an error.
-    let mut raw: Vec<(&str, &str, u32)> = Vec::new();
+) {
     let mut index = 0;
     while index < tokens.len() {
         if !is_define(&tokens[index].text) {
@@ -276,7 +355,12 @@ fn collect_defines(
         let value = tokens.get(index + 2);
         match (name, value) {
             (Some(name), Some(value)) if !name.text.starts_with('"') => {
-                raw.push((&name.text, &value.text, line));
+                raw.push(RawDefine {
+                    path,
+                    line,
+                    name: &name.text,
+                    value: &value.text,
+                });
                 index += 3;
             }
             _ => {
@@ -289,58 +373,91 @@ fn collect_defines(
             }
         }
     }
+}
+
+/// Phase 2: resolve the combined raw define list.
+///
+/// Definitions are split into winners and duplicates first. The first
+/// occurrence in `--con` command-line order (then file order inside a file)
+/// is the winner; the engine keeps the first value on a conflicting
+/// redefinition and warns (`gamedef.cpp` CON_DEFINE). Only winners take part
+/// in resolution, so the resolved value of a chain never depends on which
+/// file or line was visited first. Repeated passes resolve chains of any
+/// length, including across files.
+///
+/// Duplicates are compared after the winner table is complete, so a
+/// redefinition written as another define (possibly from a third file) is
+/// compared by its resolved number, not silently skipped. A duplicate with
+/// the same value is quiet; a different value warns. Invalid values and
+/// cycles are errors.
+fn resolve_defines(
+    raw: &[RawDefine<'_>],
+    problems: &mut Vec<CatalogProblem>,
+    warnings: &mut Vec<String>,
+) -> BTreeMap<String, i32> {
+    let mut seen_names = std::collections::BTreeSet::new();
+    let mut winners: Vec<&RawDefine<'_>> = Vec::new();
+    let mut duplicates: Vec<&RawDefine<'_>> = Vec::new();
+    for entry in raw {
+        if seen_names.insert(entry.name) {
+            winners.push(entry);
+        } else {
+            duplicates.push(entry);
+        }
+    }
 
     let mut resolved: BTreeMap<String, i32> = BTreeMap::new();
-    let mut pending: Vec<(&str, &str, u32)> = raw;
+    let mut pending = winners;
     let mut guard = pending.len() + 1;
     while !pending.is_empty() && guard > 0 {
         guard -= 1;
         let mut still = Vec::new();
         let mut progress = false;
-        for (name, value, line) in pending {
-            if resolved.contains_key(name) {
-                // Engine keeps the first value and warns on a different
-                // redefinition (`gamedef.cpp` CON_DEFINE). Same value is quiet.
-                if let Some(number) = resolve_value(value, &resolved) {
-                    let kept = i64::from(resolved[name]);
-                    if kept != number {
-                        warnings.push(format!(
-                            "{path}:{line}: ignored redefinition of `{name}` to {number} (kept {kept})"
-                        ));
-                    }
-                }
-                progress = true;
-                continue;
-            }
-            if let Some(number) = resolve_value(value, &resolved) {
+        for entry in pending {
+            if let Some(number) = resolve_value(entry.value, &resolved) {
                 if !in_i32(number) {
                     problems.push(con_problem(
-                        path,
-                        line,
-                        format!("define `{name}` value {number} does not fit in an i32"),
+                        entry.path,
+                        entry.line,
+                        format!(
+                            "define `{}` value {number} does not fit in an i32",
+                            entry.name
+                        ),
                     ));
                 } else {
-                    resolved.insert(name.to_string(), number as i32);
+                    resolved.insert(entry.name.to_string(), number as i32);
                 }
                 progress = true;
-            } else if looks_like_number(value) {
+            } else if looks_like_number(entry.value) {
                 problems.push(con_problem(
-                    path,
-                    line,
-                    format!("define `{name}` value `{value}` is not a decimal integer"),
+                    entry.path,
+                    entry.line,
+                    format!(
+                        "define `{}` value `{}` is not a decimal integer",
+                        entry.name, entry.value
+                    ),
                 ));
                 progress = true;
             } else {
-                still.push((name, value, line));
+                still.push(entry);
             }
         }
         if !progress {
-            for (name, value, line) in still {
+            // Nothing resolved this pass. A cycle (possibly spanning files)
+            // gets its own diagnostic naming every file and line in the
+            // cycle; anything left that merely depends on the cycle keeps
+            // the existing unknown-name message.
+            let cycle_members = report_cycles(&still, problems);
+            for entry in &still {
+                if cycle_members.contains(entry.name) {
+                    continue;
+                }
                 problems.push(con_problem(
-                    path,
-                    line,
+                    entry.path,
+                    entry.line,
                     format!(
-                        "define `{name}` value `{value}` is not a decimal integer or a known define (expressions are not accepted)"
+                        "define `{}` value `{}` is not a decimal integer or a known define (expressions are not accepted)",
+                        entry.name, entry.value
                     ),
                 ));
             }
@@ -348,7 +465,100 @@ fn collect_defines(
         }
         pending = still;
     }
+
+    // Compare duplicates against the finished winner table. `resolve_value`
+    // looks up another define in that table, so a redefinition such as
+    // `define X Y` is compared correctly no matter where Y was defined.
+    for entry in duplicates {
+        if let Some(number) = resolve_value(entry.value, &resolved) {
+            if let Some(kept) = resolved.get(entry.name).copied() {
+                if i64::from(kept) != number {
+                    warnings.push(format!(
+                        "{}:{}: ignored redefinition of `{}` to {number} (kept {kept})",
+                        entry.path, entry.line, entry.name
+                    ));
+                }
+            }
+        } else if looks_like_number(entry.value) {
+            problems.push(con_problem(
+                entry.path,
+                entry.line,
+                format!(
+                    "define `{}` value `{}` is not a decimal integer",
+                    entry.name, entry.value
+                ),
+            ));
+        } else {
+            problems.push(con_problem(
+                entry.path,
+                entry.line,
+                format!(
+                    "define `{}` value `{}` is not a decimal integer or a known define (expressions are not accepted)",
+                    entry.name, entry.value
+                ),
+            ));
+        }
+    }
     resolved
+}
+
+/// Find define cycles among the still-pending winners and report one error
+/// per cycle. Each pending define has at most one outgoing edge (its value is
+/// either a decimal or another define name), so following values until a
+/// name repeats finds every cycle in linear time. Returns the names in
+/// cycles so the caller does not also emit a generic unknown-name error for
+/// them; names that merely point into a cycle get the generic error.
+fn report_cycles(
+    pending: &[&RawDefine<'_>],
+    problems: &mut Vec<CatalogProblem>,
+) -> std::collections::BTreeSet<String> {
+    let by_name: BTreeMap<&str, &RawDefine<'_>> =
+        pending.iter().map(|entry| (entry.name, *entry)).collect();
+    let mut done: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    let mut cycle_members: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+
+    for start in pending {
+        if done.contains(start.name) {
+            continue;
+        }
+        let mut path: Vec<&RawDefine<'_>> = Vec::new();
+        let mut current = start.name;
+        loop {
+            if done.contains(current) {
+                break;
+            }
+            if let Some(position) = path.iter().position(|entry| entry.name == current) {
+                let cycle = &path[position..];
+                // Print the chain with the location of every member, so a
+                // cycle spanning files names each file and line.
+                let mut labels: Vec<String> = cycle
+                    .iter()
+                    .map(|entry| format!("`{}` ({}:{})", entry.name, entry.path, entry.line))
+                    .collect();
+                if let Some(first) = cycle.first() {
+                    labels.push(format!("`{}` ({}:{})", first.name, first.path, first.line));
+                    problems.push(con_problem(
+                        first.path,
+                        first.line,
+                        format!("define cycle: {}", labels.join(" -> ")),
+                    ));
+                }
+                for entry in cycle {
+                    cycle_members.insert(entry.name.to_string());
+                }
+                break;
+            }
+            let Some(entry) = by_name.get(current).copied() else {
+                break;
+            };
+            path.push(entry);
+            current = entry.value;
+        }
+        for entry in path {
+            done.insert(entry.name);
+        }
+    }
+    cycle_members
 }
 
 fn resolve_value(value: &str, defines: &BTreeMap<String, i32>) -> Option<i64> {
@@ -740,5 +950,162 @@ enda
         assert_eq!(parsed.actors.len(), 2);
         assert_eq!(parsed.actors[1].tile_token, "TWO");
         assert_eq!(parsed.actors[1].strength, Some(2));
+    }
+
+    fn parse_files(files: &[(&str, &str)]) -> Result<ConFilesParse, CatalogError> {
+        let texts: Vec<CatalogText<'_>> = files
+            .iter()
+            .map(|(path, text)| CatalogText { path, text })
+            .collect();
+        parse_con_files(&texts)
+    }
+
+    #[test]
+    fn a_file_can_use_yes_and_no_defined_in_another_file() {
+        // The common stock-CON shape: USER.CON uses NO/YES from DEFS.CON,
+        // and the user may pass USER.CON before DEFS.CON.
+        let parsed = parse_files(&[
+            (
+                "USER.CON",
+                "\
+define CAMERASDESTRUCTABLE NO
+define FREEZERHURTOWNER YES
+",
+            ),
+            (
+                "DEFS.CON",
+                "\
+define NO 0
+define YES 1
+",
+            ),
+        ])
+        .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(parsed.defines.get("NO"), Some(&0));
+        assert_eq!(parsed.defines.get("YES"), Some(&1));
+        assert_eq!(parsed.defines.get("CAMERASDESTRUCTABLE"), Some(&0));
+        assert_eq!(parsed.defines.get("FREEZERHURTOWNER"), Some(&1));
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+    }
+
+    #[test]
+    fn cross_file_define_chains_resolve_in_any_file_order() {
+        // A -> B (a.con), B -> C (b.con), C -> 7 (c.con). A is also used as
+        // an actor strength in a.con, before any of the other files.
+        let a = "define A B\nuseractor enemy LIZTROOP A\nenda\n";
+        let b = "define B C\n";
+        let c = "define C 7\n";
+        for order in [
+            [("a.con", a), ("b.con", b), ("c.con", c)],
+            [("c.con", c), ("b.con", b), ("a.con", a)],
+        ] {
+            let parsed = parse_files(&order).unwrap_or_else(|err| panic!("{err}"));
+            assert_eq!(parsed.defines.get("A"), Some(&7));
+            assert_eq!(parsed.defines.get("B"), Some(&7));
+            assert_eq!(parsed.defines.get("C"), Some(&7));
+            assert_eq!(parsed.actors.len(), 1);
+            assert_eq!(parsed.actors[0].1.strength, Some(7));
+        }
+    }
+
+    #[test]
+    fn a_define_cycle_across_files_names_the_files_and_lines() {
+        let err = parse_files(&[
+            ("a.con", "\n// a comment\ndefine A B\n"),
+            ("b.con", "define B A\n"),
+        ])
+        .expect_err("a cycle must be rejected");
+        let text = err.to_string();
+        assert!(text.contains("cycle"), "{text}");
+        assert!(text.contains("a.con:3"), "{text}");
+        assert!(text.contains("b.con:1"), "{text}");
+        assert!(text.contains("`A`"), "{text}");
+        assert!(text.contains("`B`"), "{text}");
+    }
+
+    #[test]
+    fn a_self_cycle_is_reported_as_a_cycle() {
+        let err = parse_files(&[("self.con", "define LOOP LOOP\n")])
+            .expect_err("a self-cycle must be rejected");
+        let text = err.to_string();
+        assert!(text.contains("cycle"), "{text}");
+        assert!(text.contains("self.con:1"), "{text}");
+    }
+
+    #[test]
+    fn an_unknown_define_keeps_the_existing_unresolvable_message() {
+        let err = parse_files(&[
+            ("a.con", "define ONE 1\n"),
+            ("b.con", "define TWO MISSING\n"),
+        ])
+        .expect_err("an unknown define name must be rejected");
+        let text = err.to_string();
+        assert!(
+            text.contains(
+                "define `TWO` value `MISSING` is not a decimal integer or a known define (expressions are not accepted)"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("b.con:1"), "{text}");
+    }
+
+    #[test]
+    fn duplicates_across_files_keep_the_first_file_and_warn_only_when_different() {
+        let same = parse_files(&[("a.con", "define YES 1\n"), ("b.con", "define YES 1\n")])
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(same.defines.get("YES"), Some(&1));
+        assert!(same.warnings.is_empty(), "{:?}", same.warnings);
+
+        let different = parse_files(&[("a.con", "define YES 1\n"), ("b.con", "define YES 0\n")])
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(different.defines.get("YES"), Some(&1));
+        assert_eq!(different.warnings.len(), 1, "{:?}", different.warnings);
+        let warning = &different.warnings[0];
+        assert!(
+            warning.contains("b.con:1: ignored redefinition"),
+            "{warning}"
+        );
+        assert!(warning.contains("`YES` to 0 (kept 1)"), "{warning}");
+    }
+
+    #[test]
+    fn a_redefinition_that_names_another_define_is_resolved_before_comparing() {
+        // The duplicate `X VAL` in c.con appears before VAL's defining file
+        // b.con. It must still resolve VAL to 2 and warn against kept X=5.
+        let parsed = parse_files(&[
+            ("a.con", "define X 5\n"),
+            ("c.con", "define PAD 1\ndefine X VAL\n"),
+            ("b.con", "define VAL 2\n"),
+        ])
+        .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(parsed.defines.get("X"), Some(&5));
+        assert_eq!(parsed.defines.get("VAL"), Some(&2));
+        assert_eq!(parsed.warnings.len(), 1, "{:?}", parsed.warnings);
+        let warning = &parsed.warnings[0];
+        assert!(
+            warning.contains("c.con:2: ignored redefinition"),
+            "{warning}"
+        );
+        assert!(warning.contains("`X` to 2 (kept 5)"), "{warning}");
+    }
+
+    #[test]
+    fn expressions_are_still_rejected_across_files() {
+        let err = parse_files(&[("a.con", "define ONE 1\n"), ("b.con", "define SUM ONE+1\n")])
+            .expect_err("expressions must be rejected");
+        let text = err.to_string();
+        assert!(
+            text.contains(
+                "define `SUM` value `ONE+1` is not a decimal integer or a known define (expressions are not accepted)"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("b.con:1"), "{text}");
+
+        let duplicate = parse_files(&[("a.con", "define ONE 1\n"), ("b.con", "define ONE 1+2\n")])
+            .expect_err("a duplicate expression must be rejected, not silently ignored");
+        let text = duplicate.to_string();
+        assert!(text.contains("expressions are not accepted"), "{text}");
+        assert!(text.contains("b.con:1"), "{text}");
     }
 }
