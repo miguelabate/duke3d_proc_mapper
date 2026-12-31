@@ -2,9 +2,9 @@
 
 [![CI](https://github.com/miguelabate/duke3d_proc_mapper/actions/workflows/ci.yml/badge.svg)](https://github.com/miguelabate/duke3d_proc_mapper/actions/workflows/ci.yml)
 
-Generate seeded, playable Duke Nukem 3D dungeon maps from the command line. `duke3d_proc_mapper` is a Rust library and CLI (`duke3d-mapgen`) that writes Build **version 7** `.map` files for Mapster32 and EDuke32.
+Pick a seed, and `duke3d_proc_mapper` builds a Duke Nukem 3D level for you: connected rooms, doors, and an exit, with optional enemies, keys, and secrets. It is a procedural map generator for the Build engine, provided as a Rust library and CLI (`duke3d-mapgen`) that writes Build **version 7** `.map` files for Mapster32 and EDuke32.
 
-- Seeded, deterministic recursive-BSP layouts of rectangular rooms connected by corridors and doors. The same seed and parameters always produce byte-identical `.map` files.
+- Seeded, deterministic BSP layouts of rectangular rooms connected by corridors and doors. The same seed and parameters always produce byte-identical `.map` files.
 - An optional catalog for themed wall/floor/ceiling/door textures, enemies, pickups, and decor, with difficulty scaling, keys and locked doors, and secret rooms.
 - Batch generation and TOML config files (CLI flags override config values).
 - `init-catalog` to draft a catalog from your own `names.h`, CON files, maps, and ART files.
@@ -18,9 +18,11 @@ files): [docs/duke3d-file-formats.md](docs/duke3d-file-formats.md).
 
 ## Requirements
 
-- **Rust toolchain:** a stable Rust toolchain with Cargo. The workspace uses the Rust 2021 edition and CI builds with stable Rust.
+- **Rust toolchain:** a stable Rust toolchain with Cargo, which supports the Rust 2021 edition used by this workspace.
 - **Your own legally owned Duke Nukem 3D game files:** GRP, ART, and CON files, plus `names.h` from EDuke32. A basic map can be generated without game files using the built-in `BRICK` fixture, and the shipped `catalogs/` can drive catalog-based maps. Your game files are needed to play generated maps in EDuke32, to draft or harvest catalogs from real game data, and to render your tiles with `tile-gallery`. `names.h` is not inside the GRP; it comes with EDuke32 (see [Reference checkout (`vendor-ref/`)](#reference-checkout-vendor-ref)).
-- **`vendor-ref/` (optional):** a read-only EDuke32 checkout used as an engine reference and as a convenient source of `names.h`. It is not needed to build or generate maps; see [Reference checkout (`vendor-ref/`)](#reference-checkout-vendor-ref) to create or refresh it.
+- **`vendor-ref/` (optional):** a read-only EDuke32 checkout used as an engine reference and as a convenient source of `names.h`. It is not needed to build or generate maps.
+
+Start with [Build and test](#build-and-test), then see [Reference checkout (`vendor-ref/`)](#reference-checkout-vendor-ref) to download the EDuke32 checkout.
 
 ## Build and test
 
