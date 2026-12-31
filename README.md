@@ -2,13 +2,25 @@
 
 [![CI](https://github.com/miguelabate/duke3d_proc_mapper/actions/workflows/ci.yml/badge.svg)](https://github.com/miguelabate/duke3d_proc_mapper/actions/workflows/ci.yml)
 
-A Rust library and CLI that writes Build **version 7** `.map` files for Duke Nukem 3D (Mapster32 / EDuke32). Milestone 1 is the map reader/writer and one hand-built room. Milestone 2 is two rooms joined by a corridor with reciprocal portals. Milestone 3 is a seeded BSP layout: rectangular rooms, a spanning tree of corridors, and optional extra loops. Milestone 4 adds the level exit: generated maps include a header player start and a nuke-button sprite in the farthest room. Milestone 5 loads a catalog (textures, enemies, pickups, decor) and validates it. Milestone 6 drafts a catalog from `names.h` (`init-catalog`). Milestone 7 places catalog-driven enemies, pickups, and decor when `--catalog` is used, with difficulty scaling. Milestone 8 raises the default room height to 256 editor pixels, varies room/corridor heights (192–320 px, minimum 192 px clearance), places thin closed `ST_20` doors (64 Build units / 1/16 tile deep, still 2 tiles wide) with a distinct `DOORTILE1` face, applies catalog theme textures/shade/visibility, adds keys and locked doors (`--keys`) with one wall-aligned `ACCESSSWITCH` sprite per lock, secret rooms (`--secrets`), decor ceiling-fit checks with `tile_height`/`init-catalog --art`, and key-before-lock validation. Milestone 9 adds `generate --config <file>` (TOML config, CLI flags override it), batch generation with `--count <n>` (deterministic seed derivation and seed-named files), complete per-option help/examples, and the CLI/catalog/harvest documentation. The default generate path without `--catalog` still uses the verified fixture and does not read `catalogs/`. A post-M9 extra adds `tile-gallery`, which renders your own ART tiles into a local, self-contained HTML gallery for picking texture/sprite picnums.
+Generate seeded, playable Duke Nukem 3D dungeon maps from the command line. `duke3d_proc_mapper` is a Rust library and CLI (`duke3d-mapgen`) that writes Build **version 7** `.map` files for Mapster32 and EDuke32.
+
+- Seeded, deterministic recursive-BSP layouts of rectangular rooms connected by corridors and doors. The same seed and parameters always produce byte-identical `.map` files.
+- An optional catalog for themed wall/floor/ceiling/door textures, enemies, pickups, and decor, with difficulty scaling, keys and locked doors, and secret rooms.
+- Batch generation and TOML config files (CLI flags override config values).
+- `init-catalog` to draft a catalog from your own `names.h`, CON files, maps, and ART files.
+- `tile-gallery` to browse tiles from your own game files in a local HTML gallery and pick picnums.
 
 The design is in [SPEC.md](SPEC.md). Agent rules are in [AGENTS.md](AGENTS.md).
 CLI reference: [docs/cli.md](docs/cli.md). Catalog field reference:
 [docs/catalog-schema.md](docs/catalog-schema.md). Duke 3D file format
 reference (GRP, ART, PALETTE.DAT, MAP, CON, names.h, and the ignored runtime
 files): [docs/duke3d-file-formats.md](docs/duke3d-file-formats.md).
+
+## Requirements
+
+- **Rust toolchain:** a stable Rust toolchain with Cargo. The workspace uses the Rust 2021 edition and CI builds with stable Rust.
+- **Your own legally owned Duke Nukem 3D game files:** GRP, ART, and CON files, plus `names.h` from EDuke32. A basic map can be generated without game files using the built-in `BRICK` fixture, and the shipped `catalogs/` can drive catalog-based maps. Your game files are needed to play generated maps in EDuke32, to draft or harvest catalogs from real game data, and to render your tiles with `tile-gallery`. `names.h` is not inside the GRP; it comes with EDuke32 (see [Reference checkout (`vendor-ref/`)](#reference-checkout-vendor-ref)).
+- **`vendor-ref/` (optional):** a read-only EDuke32 checkout used as an engine reference and as a convenient source of `names.h`. It is not needed to build or generate maps; see [Reference checkout (`vendor-ref/`)](#reference-checkout-vendor-ref) to create or refresh it.
 
 ## Build and test
 
@@ -35,22 +47,6 @@ scripts/init-vendor-ref.sh
 `vendor-ref/` is git-ignored (see `.gitignore`) and is never committed, and there is no submodule entry for it: it is a read-only third-party reference, not part of the build.
 
 The script is idempotent. It does nothing when the checkout is already at the pin, keeps untracked files (such as a local build), and refuses to discard tracked changes or replace a directory that is not a git checkout unless you pass `--force`. It fetches the pinned commit shallowly when the server allows it and falls back to a full fetch otherwise. `EDUKE32_URL`, `EDUKE32_COMMIT`, and `VENDOR_DIR` override the defaults. Its offline tests run with `bash scripts/init-vendor-ref.test.sh`.
-
-## Generate the milestone 1 room
-
-```sh
-cargo run -p cli -- generate-room --out out/room.map
-```
-
-There is no seed. The same command always writes the same bytes. Player 1's start is the map header, not an `APLAYER` sprite. The exit is a nuke button on the east wall.
-
-## Generate the milestone 2 corridor
-
-```sh
-cargo run -p cli -- generate-two-rooms --out out/two_rooms.map
-```
-
-Also no seed. The map is two 8-tile rooms joined by a 4-tile corridor. The doorway splits each room wall into left, portal, and right. Player 1's start is the header, in the first room, facing the corridor. The exit is a nuke button in the far room.
 
 ## Generate a seeded layout
 
