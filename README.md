@@ -1,8 +1,8 @@
 # duke3d_proc_mapper
 
-[![Generated Duke Nukem 3D map viewed in Mapster32](docs/media/demo.gif)](docs/media/demo.mp4)
+[![Generated Duke Nukem 3D map viewed in Mapster32](docs/media/demo.gif)](https://youtu.be/pLPOEX2BmvA)
 
-*Demo: exploring a generated map, its doors, and its enemies in Mapster32's 2D and 3D views. Click the preview to open the full video.*
+*Demo: exploring a generated map, its doors, and its enemies in Mapster32's 2D and 3D views. [Watch the full video on YouTube](https://youtu.be/pLPOEX2BmvA) or [download the MP4](docs/media/demo.mp4).*
 
 [![CI](https://github.com/miguelabate/duke3d_proc_mapper/actions/workflows/ci.yml/badge.svg)](https://github.com/miguelabate/duke3d_proc_mapper/actions/workflows/ci.yml)
 
