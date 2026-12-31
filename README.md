@@ -1,5 +1,9 @@
 # duke3d_proc_mapper
 
+[![Generated Duke Nukem 3D map viewed in Mapster32](docs/media/demo.gif)](docs/media/demo.mp4)
+
+*Demo: exploring a generated map, its doors, and its enemies in Mapster32's 2D and 3D views. Click the preview to open the full video.*
+
 [![CI](https://github.com/miguelabate/duke3d_proc_mapper/actions/workflows/ci.yml/badge.svg)](https://github.com/miguelabate/duke3d_proc_mapper/actions/workflows/ci.yml)
 
 Pick a seed, and `duke3d_proc_mapper` builds a Duke Nukem 3D level for you: connected rooms, doors, and an exit, with optional enemies, keys, and secrets. It is a procedural map generator for the Build engine, provided as a Rust library and CLI (`duke3d-mapgen`) that writes Build **version 7** `.map` files for Mapster32 and EDuke32.
